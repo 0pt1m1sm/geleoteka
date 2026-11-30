@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { entityFlags, roleLabel as roleLabelOf } from "@/lib/roles";
+import { ROLE_BADGE_CLASS } from "@/lib/role-badge";
 import { PageHeader } from "@/components/ui";
 import { UserContactsForm } from "@/components/admin/UserContactsForm";
 import { UserAdminActions } from "@/components/admin/UserAdminActions";
@@ -27,15 +28,6 @@ interface UserDetail {
 interface Props {
   params: Promise<{ id: string }>;
 }
-
-const ROLE_BADGE_CLASS: Record<string, string> = {
-  ADMIN: "bg-[var(--color-accent)]/15 text-[var(--color-accent)]",
-  MANAGER: "bg-[var(--color-info-bg,rgba(59,130,246,0.12))] text-[var(--color-info,#3b82f6)]",
-  CLIENT: "bg-[var(--background-secondary)] text-[var(--foreground-muted)]",
-  MASTER: "bg-[var(--color-success-bg)] text-[var(--color-success)]",
-  WAREHOUSE_WORKER: "bg-[var(--background-secondary)] text-[var(--foreground-muted)]",
-  NONE: "bg-[var(--color-error-bg)] text-[var(--color-error)]",
-};
 
 
 export default async function UserDetailPage({ params }: Props) {

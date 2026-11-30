@@ -134,7 +134,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       continue;
     }
 
-    const price = parseInt(priceStr);
+    const price = parseInt(priceStr, 10);
     if (isNaN(price) || price <= 0) {
       errors.push(`Строка ${lineNum}: некорректная цена "${priceStr}"`);
       continue;
