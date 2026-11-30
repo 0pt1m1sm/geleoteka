@@ -135,7 +135,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     // Part.price is Int (whole rubles, no kopecks) — reject fractional input
-    // instead of silently truncating it (parseInt("1990.50") would give 1990).
+    // instead of silently truncating it (parseInt("1990.50", 10) would give 1990).
     const priceNum = Number(priceStr);
     if (!Number.isInteger(priceNum) || priceNum <= 0) {
       errors.push(`Строка ${lineNum}: некорректная цена "${priceStr}"`);

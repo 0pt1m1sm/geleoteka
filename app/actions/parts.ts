@@ -62,6 +62,13 @@ function parseWeightGrams(raw: unknown): number | null {
   return Math.min(Math.round(kg * 1000), MAX_WEIGHT_GRAMS);
 }
 
+/** Parse the «Цена до скидки» field. `|| null` would also wipe a legitimate 0,
+ *  so blank/invalid input (NaN) is the only case mapped to null. */
+function parseCompareAtPrice(raw: unknown): number | null {
+  const parsed = parseInt(raw as string, 10);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
 /** Нарушение уникального индекса Prisma. Клиент генерируется с @ts-nocheck,
  *  поэтому типизированного PrismaClientKnownRequestError под рукой нет —
  *  распознаём по коду, как это делается в остальных экшенах. */
@@ -93,7 +100,7 @@ export async function createPart(
   const isOEM = formData.get("isOEM") === "on";
   const categoryId = (formData.get("categoryId") as string) || null;
   const description = (formData.get("description") as string)?.trim() || null;
-  const compareAtPrice = parseInt(formData.get("compareAtPrice") as string) || null;
+  const compareAtPrice = parseCompareAtPrice(formData.get("compareAtPrice"));
   const weightGrams = parseWeightGrams(formData.get("weightKg"));
   const { ids: trimIds, error: trimErr } = await parseTrimIds(formData.get("trimIds"));
   if (trimErr) return { error: trimErr };
@@ -288,7 +295,7 @@ export async function updatePart(
   const isOEM = formData.get("isOEM") === "on";
   const categoryId = (formData.get("categoryId") as string) || null;
   const description = (formData.get("description") as string)?.trim() || null;
-  const compareAtPrice = parseInt(formData.get("compareAtPrice") as string) || null;
+  const compareAtPrice = parseCompareAtPrice(formData.get("compareAtPrice"));
   const weightGrams = parseWeightGrams(formData.get("weightKg"));
   // === "on", а НЕ !== "off": незачёканный чекбокс браузер не отправляет
   // вовсе, поэтому прежняя проверка всегда давала true — снять товар с витрины

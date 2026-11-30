@@ -31,7 +31,12 @@ function subscribe(cb: () => void): () => void {
 
 function getSnapshot(): boolean {
   if (typeof window === "undefined") return false;
-  return !window.localStorage.getItem(KEY);
+  try {
+    return !window.localStorage.getItem(KEY);
+  } catch {
+    // Storage blocked (e.g. Safari private mode) — don't crash the subscriber.
+    return false;
+  }
 }
 
 function getServerSnapshot(): boolean {
@@ -49,6 +54,10 @@ export function useCookieConsentVisible(): boolean {
 
 export function acceptCookieConsent(): void {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(KEY, "accepted");
+  try {
+    window.localStorage.setItem(KEY, "accepted");
+  } catch {
+    // Storage blocked — still dismiss the banner for this session via emit().
+  }
   emit();
 }
