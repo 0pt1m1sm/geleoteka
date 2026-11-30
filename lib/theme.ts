@@ -35,7 +35,11 @@ export function subscribe(cb: () => void): () => void {
 }
 
 export function setTheme(theme: Theme): void {
-  localStorage.setItem("theme", theme);
+  try {
+    localStorage.setItem("theme", theme);
+  } catch {
+    // Storage blocked — theme still applies for this session, just won't persist.
+  }
   applyToDOM(theme);
   listeners.forEach((l) => l());
 }

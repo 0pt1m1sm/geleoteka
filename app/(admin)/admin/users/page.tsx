@@ -6,6 +6,7 @@ import { CreateUserDialog } from "@/components/admin/users/CreateUserDialog";
 import { UserActionsMenu } from "@/components/admin/users/UserActionsMenu";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { entityFlags, roleLabel as roleLabelOf } from "@/lib/roles";
+import { ROLE_BADGE_CLASS } from "@/lib/role-badge";
 import { Card, PageHeader } from "@/components/ui";
 
 interface UserRow {
@@ -34,15 +35,6 @@ const ROLE_FILTERS: Array<{ value: string; label: string }> = [
   { value: "NONE", label: "Заблокированы" },
 ];
 
-
-const ROLE_BADGE_CLASS: Record<string, string> = {
-  ADMIN: "bg-[var(--color-accent)]/15 text-[var(--color-accent)]",
-  MANAGER: "bg-[var(--color-info-bg,rgba(59,130,246,0.12))] text-[var(--color-info,#3b82f6)]",
-  CLIENT: "bg-[var(--background-secondary)] text-[var(--foreground-muted)]",
-  MASTER: "bg-[var(--color-success-bg)] text-[var(--color-success)]",
-  WAREHOUSE_WORKER: "bg-[var(--background-secondary)] text-[var(--foreground-muted)]",
-  NONE: "bg-[var(--color-error-bg)] text-[var(--color-error)]",
-};
 
 interface Props {
   searchParams: Promise<SearchParams>;
