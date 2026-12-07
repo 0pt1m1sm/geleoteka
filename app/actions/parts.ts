@@ -63,10 +63,12 @@ function parseWeightGrams(raw: unknown): number | null {
 }
 
 /** Parse the «Цена до скидки» field. `|| null` would also wipe a legitimate 0,
- *  so blank/invalid input (NaN) is the only case mapped to null. */
+ *  so blank/invalid input (NaN) is the only case mapped to null. A fractional
+ *  value (e.g. "1990.50") is also mapped to null rather than silently
+ *  truncated: Part.compareAtPrice is an Int (whole rubles, no kopecks). */
 function parseCompareAtPrice(raw: unknown): number | null {
-  const parsed = parseInt(raw as string, 10);
-  return Number.isNaN(parsed) ? null : parsed;
+  const parsed = Number(raw as string);
+  return Number.isInteger(parsed) ? parsed : null;
 }
 
 /** Нарушение уникального индекса Prisma. Клиент генерируется с @ts-nocheck,
@@ -95,7 +97,8 @@ export async function createPart(
 
   const article = (formData.get("article") as string)?.trim();
   const name = (formData.get("name") as string)?.trim();
-  const price = parseInt(formData.get("price") as string);
+  const priceRaw = (formData.get("price") as string)?.trim();
+  const price = Number(priceRaw);
   const quantity = parseInt(formData.get("quantity") as string) || 0;
   const isOEM = formData.get("isOEM") === "on";
   const categoryId = (formData.get("categoryId") as string) || null;
@@ -107,11 +110,13 @@ export async function createPart(
   const { urls: photoUrls, error: photoErr } = parsePhotosFromForm(formData.get("photos"));
   if (photoErr) return { error: photoErr };
 
-  if (!article || !name || isNaN(price)) {
+  if (!article || !name || !priceRaw) {
     return { error: "Артикул, название и цена обязательны" };
   }
-  if (price <= 0) {
-    return { error: "Цена должна быть больше нуля" };
+  // Part.price is an Int (whole rubles): a fractional string like "1990.50"
+  // used to pass isNaN() and get silently truncated to 1990 by parseInt().
+  if (!Number.isInteger(price) || price <= 0) {
+    return { error: "Цена должна быть целым числом рублей больше нуля" };
   }
   if (quantity < 0) {
     return { error: "Количество не может быть отрицательным" };
@@ -290,7 +295,8 @@ export async function updatePart(
   const session = await requireRole(["ADMIN", "MANAGER"]);
 
   const name = (formData.get("name") as string)?.trim();
-  const price = parseInt(formData.get("price") as string);
+  const priceRaw = (formData.get("price") as string)?.trim();
+  const price = Number(priceRaw);
   const quantity = parseInt(formData.get("quantity") as string) || 0;
   const isOEM = formData.get("isOEM") === "on";
   const categoryId = (formData.get("categoryId") as string) || null;
@@ -315,11 +321,13 @@ export async function updatePart(
   const { urls: photoUrls, error: photoErr } = parsePhotosFromForm(formData.get("photos"));
   if (photoErr) return { error: photoErr };
 
-  if (!name || isNaN(price)) {
+  if (!name || !priceRaw) {
     return { error: "Название и цена обязательны" };
   }
-  if (price <= 0) {
-    return { error: "Цена должна быть больше нуля" };
+  // Part.price is an Int (whole rubles): a fractional string like "1990.50"
+  // used to pass isNaN() and get silently truncated to 1990 by parseInt().
+  if (!Number.isInteger(price) || price <= 0) {
+    return { error: "Цена должна быть целым числом рублей больше нуля" };
   }
   if (quantity < 0) {
     return { error: "Количество не может быть отрицательным" };
