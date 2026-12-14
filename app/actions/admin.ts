@@ -9,6 +9,7 @@ import { consumeApprovedEstimateParts } from "@/lib/fulfillment/consume-parts";
 import { actorId } from "@/lib/wms-host";
 import { parseDatetimeLocalInput } from "@/lib/timezone";
 import { applyReschedule, type ReschedulePort } from "@/lib/scheduling/reschedule";
+import { deleteOrphanImages } from "@/lib/uploads";
 
 export async function updateRepairOrderStatus(
   repairOrderId: string,
@@ -93,8 +94,19 @@ export async function deleteRepairOrder(repairOrderId: string): Promise<void> {
   const db = await tenantDb();
   await requireRole(["ADMIN"]);
 
-  await db.repairOrder.delete({
-    where: { id: repairOrderId },
+  // RepairOrderPhoto rows cascade-delete at the DB level when the RepairOrder
+  // goes, bypassing app code — so their UploadedImage bytes must be freed here,
+  // same ref-counted cleanup as the Part/Vehicle photo-editing paths.
+  const photos = (await db.repairOrderPhoto.findMany({
+    where: { repairOrderId },
+    select: { url: true },
+  })) as { url: string }[];
+
+  await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
+    await tx.repairOrder.delete({ where: { id: repairOrderId } });
+    if (photos.length > 0) {
+      await deleteOrphanImages(photos.map((p) => p.url), tx);
+    }
   });
 }
 

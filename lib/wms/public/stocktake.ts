@@ -17,20 +17,13 @@ import { assertLocationUsable } from "./locations";
 import { recordMovement } from "./record-movement";
 import { placeStock, removeFromBin, binsForItem } from "./placement";
 import type { DbClientPort } from "../internal/repository";
+import { txCapable, type TxCapable } from "../internal/tx";
 
 const DEFAULT_TENANT = "default";
 
 export type StockCountScope = "ZONE" | "LOCATION" | "FULL" | "PART";
 export type StockCountStatus = "OPEN" | "REVIEW" | "POSTED" | "CANCELLED";
 export type StockCountClassification = "FOUND" | "MISSING" | "UNEXPECTED" | "UNKNOWN";
-
-/** A client able to open an interactive transaction (the base PrismaClient). */
-type TxCapable = {
-  $transaction: <T>(fn: (tx: DbClientPort) => Promise<T>, options?: { maxWait?: number; timeout?: number }) => Promise<T>;
-};
-function txCapable(client: DbClientPort): boolean {
-  return typeof (client as { $transaction?: unknown }).$transaction === "function";
-}
 
 function normalizeLocation(location: string): string {
   return location.trim().toUpperCase();

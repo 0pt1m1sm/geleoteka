@@ -6,6 +6,7 @@
  * rows to MovementCsvRow and resolves actor names before calling buildMovementsCsv.
  */
 import { formatDateTime } from "@/lib/utils";
+import { escapeCsvCell } from "@/lib/customer-csv";
 
 const BOM = "﻿";
 const EOL = "\r\n";
@@ -44,16 +45,6 @@ export interface MovementCsvRow {
   sourceId: string | null;
   note: string | null;
   actor: string;
-}
-
-/** RFC 4180 quoting + formula-injection guard (identical rules to lib/customer-csv.escapeCsvCell). */
-export function escapeCsvCell(value: string | number | null | undefined): string {
-  if (value === null || value === undefined) return "";
-  const raw = typeof value === "string" ? value : String(value);
-  if (raw === "") return "";
-  const str = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  if (/[",\n\r]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
-  return str;
 }
 
 /** Build the full CSV string. Always BOM-prefixed; reason mapped to its label. */

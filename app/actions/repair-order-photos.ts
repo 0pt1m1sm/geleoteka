@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { requireRole } from "@/lib/auth";
+import { deleteOrphanImages } from "@/lib/uploads";
 
 const CAPTION_MAX = 200;
 
@@ -83,11 +84,16 @@ export async function deleteRepairOrderPhoto(
 
   const photo = (await db.repairOrderPhoto.findUnique({
     where: { id: photoId },
-    select: { repairOrderId: true },
-  })) as { repairOrderId: string } | null;
+    select: { repairOrderId: true, url: true },
+  })) as { repairOrderId: string; url: string } | null;
   if (!photo) return { ok: false, error: "Фото не найдено" };
 
-  await db.repairOrderPhoto.delete({ where: { id: photoId } });
+  // Ref-counted delete: free the UploadedImage row if nothing else points at
+  // this URL, same as the Part/Vehicle photo-editing paths.
+  await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
+    await tx.repairOrderPhoto.delete({ where: { id: photoId } });
+    await deleteOrphanImages([photo.url], tx);
+  });
   revalidatePath(`/admin/repair-orders/${photo.repairOrderId}`);
   revalidatePath(`/cabinet/tracking`);
   return { ok: true };
