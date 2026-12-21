@@ -22,7 +22,7 @@ import {
   parseStorages,
   type BazonStorage,
 } from "@/lib/integrations/bazon/catalog";
-import { FIELD_KEY_RE, parseCharDictionary } from "@/lib/integrations/bazon/fields";
+import { parseCharDictionary } from "@/lib/integrations/bazon/fields";
 import { PROCESS_LEASE_OWNER, bazonTransport, loadBazonConnection } from "@/lib/integrations/bazon/runtime";
 
 const PAGE = "/admin/settings/bazon";
@@ -169,17 +169,11 @@ export async function saveBazonSettings(_prev: BazonActionState | null, formData
   const nullConditionRaw = String(formData.get("nullCondition") ?? "SKIP");
   const nullCondition = ["SKIP", "NEW", "USED"].includes(nullConditionRaw) ? nullConditionRaw : "SKIP";
   if (known.length && !storageIds.length) return { error: "Выберите хотя бы один склад Bazon" };
-  // Список полей есть в форме всегда; маркер отличает «сняли все» от старой
-  // формы без списка (тогда выбор не трогаем).
-  const visibleFields =
-    formData.get("visibleFieldsPresent") === "1"
-      ? [...new Set(formData.getAll("visibleFields").map(String).filter((k) => FIELD_KEY_RE.test(k)))]
-      : parseSettings(conn.settings).visibleFields;
 
   await db.integrationConnection.update({
     where: { id: conn.id },
     data: {
-      settings: { ...(conn.settings ?? {}), storageIds, showOutOfStock, nullCondition, visibleFields },
+      settings: { ...(conn.settings ?? {}), storageIds, showOutOfStock, nullCondition },
       // Настройки меняют результат — пересчитать сразу, не ждать интервала.
       ...(conn.mode === "SHADOW" || conn.mode === "READ_APPLY" ? { syncRequestedAt: new Date() } : {}),
     },
@@ -190,7 +184,7 @@ export async function saveBazonSettings(_prev: BazonActionState | null, formData
     targetType: "IntegrationConnection",
     targetId: conn.id,
     targetLabel: "Bazon",
-    metadata: { storageIds, showOutOfStock, nullCondition, visibleFields },
+    metadata: { storageIds, showOutOfStock, nullCondition },
   });
   revalidatePath(PAGE);
   return { error: null, message: "Настройки сохранены" };

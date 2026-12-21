@@ -9,6 +9,8 @@ import {
   planProduct,
   type BazonProduct,
 } from "@/lib/integrations/bazon/catalog";
+import { readPartAttributes } from "@/lib/parts/attributes";
+import { cardAttributes, cardConfigFrom } from "@/lib/parts/card-fields";
 
 const names = new Map([
   ["1", "Новый"],
@@ -160,7 +162,7 @@ describe("товар Bazon → карточка", () => {
     expect(r.kind).toBe("issue");
   });
 
-  it("внутренние заметки Bazon на витрину не попадают", () => {
+  it("внутренние заметки Bazon хранятся у товара, но в тексты карточки и на витрину по умолчанию не попадают", () => {
     const page = parseProductsPage({
       found: 1,
       products: [
@@ -171,8 +173,16 @@ describe("товар Bazon → карточка", () => {
       ],
     });
     const r = planProduct(page.products[0], { settings, conditionNames: names });
-    expect(JSON.stringify(r)).not.toContain("Пети");
-    expect(JSON.stringify(r)).not.toContain("полка");
+    if (r.kind !== "plan") throw new Error(r.kind);
+    const { attributes, ...texts } = r.part;
+    expect(JSON.stringify(texts)).not.toContain("Пети");
+    expect(JSON.stringify(texts)).not.toContain("полка");
+    // Как данные — есть (включить можно одной галкой в конфигурации)…
+    expect(attributes.map((a) => a.key)).toEqual(expect.arrayContaining(["comment", "note"]));
+    // …но витрина по умолчанию их не показывает.
+    const shown = cardAttributes(readPartAttributes(attributes), cardConfigFrom(undefined));
+    expect(JSON.stringify(shown)).not.toContain("Пети");
+    expect(JSON.stringify(shown)).not.toContain("полка");
   });
 });
 

@@ -120,6 +120,7 @@ export const adminNav: AdminNavEntry[] = [
     items: [
       { href: "/admin/settings/integrations", label: "Интеграции" },
       { href: "/admin/settings/bazon", label: "Bazon" },
+      { href: "/admin/settings/product-card", label: "Карточка товара" },
       { href: "/admin/settings/inbound-log", label: "Лог webhook-ов" },
       { href: "/admin/notifications/operations", label: "Очередь уведомлений" },
     ],

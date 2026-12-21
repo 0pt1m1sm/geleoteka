@@ -4,11 +4,11 @@
  * Чистый модуль, без базы и сети — здесь живут все правила «что показывать на
  * витрине», и они проверяются тестами на голых данных.
  *
- * Что публикуется: название, состояние, розничная цена, фото, текст «для
- * объявлений» и характеристики — те поля Bazon, что владелец отметил в
- * админке (реестр и умолчания — `fields.ts`). Внутренние заметки (`comment`,
- * `note*`), полки и склады по умолчанию выключены. Себестоимость Bazon в
- * товаре не отдаёт вовсе.
+ * В карточку товара переносятся название, состояние, розничная цена, фото,
+ * текст «для объявлений» и ВСЕ поля Bazon как характеристики (`fields.ts`).
+ * Какие характеристики видит покупатель, решает одна конфигурация витрины
+ * (lib/parts/card-fields.ts) при выводе. Себестоимость Bazon в товаре не
+ * отдаёт вовсе.
  */
 
 import { normalizeOem } from "@/lib/part-reference";
@@ -18,7 +18,6 @@ import {
   decodeField,
   parseCharDictionary,
   safeVideoUrl,
-  visibleFieldSet,
   FIELD_KEY_RE,
   type BazonDictionary,
   type PartAttribute,
@@ -163,8 +162,6 @@ export interface BazonSettings {
   storages: BazonStorage[];
   /** Логин API-пользователя — не секрет, показывается в админке. */
   login: string | null;
-  /** Поля Bazon, которые идут в характеристики карточки; null — умолчание (fields.ts). */
-  visibleFields: string[] | null;
   /** Поля из словаря Bazon с подписями — для выбора в админке. */
   fieldDefs: Array<{ key: string; label: string }>;
   /** Поля, замеченные в товарах, — на случай, если словарь о них молчит. */
@@ -194,9 +191,6 @@ export function parseSettings(raw: unknown): BazonSettings {
     nullCondition,
     storages,
     login: typeof o.login === "string" && o.login ? o.login : null,
-    visibleFields: Array.isArray(o.visibleFields)
-      ? o.visibleFields.filter((k): k is string => typeof k === "string" && FIELD_KEY_RE.test(k))
-      : null,
     fieldDefs: Array.isArray(o.fieldDefs)
       ? (o.fieldDefs as unknown[]).flatMap((f) => {
           const fo = f as Record<string, unknown>;
@@ -268,7 +262,7 @@ export interface PlannedPart {
   sellable: boolean;
   /** OEM-ключ для связи с существующей номенклатурой. */
   oem: string | null;
-  /** Характеристики для карточки: только видимые поля, значения расшифрованы. */
+  /** Все поля товара, расшифрованные; что показать — решает конфигурация карточки. */
   attributes: PartAttribute[];
   videoUrl: string | null;
 }
@@ -365,7 +359,6 @@ export function planProduct(
   }
 
   const name = clip(p.name, MAX_NAME) ?? clip(p.partname, MAX_NAME) ?? article;
-  const visible = visibleFieldSet(ctx.settings.visibleFields);
   // Состояние и донор — по-человечески: ключ справочника расшифрован словарём.
   const conditionText = p.fields.condition ? decodeField("condition", p.fields.condition, dict) : null;
   const donor = ["carsrc_mark", "carsrc_model", "carsrc_body", "carsrc_year", "carsrc_motor"]
@@ -393,8 +386,8 @@ export function planProduct(
       stock,
       sellable,
       oem: rawArticle ? normalizeOem(rawArticle) || null : null,
-      attributes: buildAttributes(p.fields, dict, visible),
-      videoUrl: visible.has("video_url") ? safeVideoUrl(p.fields.video_url) : null,
+      attributes: buildAttributes(p.fields, dict),
+      videoUrl: safeVideoUrl(p.fields.video_url),
     },
   };
 }

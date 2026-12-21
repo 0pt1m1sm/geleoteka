@@ -6,11 +6,11 @@ import {
   buildAttributes,
   collectRawFields,
   decodeField,
-  listFieldsForAdmin,
+  listBazonFields,
   parseCharDictionary,
-  visibleFieldSet,
 } from "@/lib/integrations/bazon/fields";
 import { readPartAttributes, readVideoUrl } from "@/lib/parts/attributes";
+import { cardAttributes, cardConfigFrom } from "@/lib/parts/card-fields";
 
 // Словарь в форме ответа getCategoryChars.
 const dictionary = parseCharDictionary({
@@ -137,30 +137,19 @@ describe("поля товара Bazon", () => {
     expect(rows["Страна происхождения"]).toBe("Германия");
   });
 
-  it("по умолчанию внутренние заметки, полки и служебные id на витрину не идут", () => {
-    const keys = plan().attributes.map((a) => a.key);
-    for (const k of ["comment", "last_rack", "in_storages", "partname_id", "carsrc", "created_at", "mfrnumber"]) {
-      expect(keys).not.toContain(k);
-    }
-    // Поле, о котором реестр не знает, по умолчанию скрыто.
-    expect(keys).not.toContain("warranty_days");
+  it("синхронизация хранит у товара ВСЕ поля — показ решает конфигурация карточки", () => {
+    const part = plan();
+    const keys = part.attributes.map((a) => a.key);
+    // Внутреннее и незнакомое реестру тоже лежит у товара — иначе включение
+    // поля в конфигурации ждало бы пересинхронизации.
+    for (const k of ["comment", "last_rack", "warranty_days", "partname_name", "mfrnumber"]) expect(keys).toContain(k);
+    expect(byLabel(part.attributes)["Гарантия, дней"]).toBe("14");
   });
 
-  it("владелец может включить любое поле, в том числе незнакомое реестру", () => {
-    const part = plan({}, { visibleFields: ["comment", "warranty_days", "last_rack"] });
-    expect(byLabel(part.attributes)).toEqual({
-      "Комментарий": "клиент Петров, не продавать до пятницы",
-      "Полка": "A-12",
-      "Гарантия, дней": "14",
-    });
-    expect(part.videoUrl).toBeNull(); // видео не отмечено
-  });
-
-  it("пустой выбор — пустые характеристики, а не умолчание", () => {
-    const part = plan({}, { visibleFields: [] });
-    expect(part.attributes).toEqual([]);
-    expect(parseSettings({ visibleFields: [] }).visibleFields).toEqual([]);
-    expect(parseSettings({}).visibleFields).toBeNull();
+  it("а витрина по умолчанию показывает только нужное покупателю", () => {
+    const shown = cardAttributes(readPartAttributes(plan().attributes), cardConfigFrom(undefined));
+    expect(shown.map((r) => r.key)).toEqual(["condition", "manufacturer", "crossnumbers", "front_back"]);
+    for (const r of shown) expect(r.value).not.toContain("Петров");
   });
 
   it("видео — только https", () => {
@@ -171,10 +160,6 @@ describe("поля товара Bazon", () => {
 
   it("значение, которого нет в словаре, показывается как есть, а не теряется", () => {
     expect(decodeField("condition", "95", dictionary)).toBe("95");
-  });
-
-  it("смена выбора полей меняет план — проход перепишет карточки", () => {
-    expect(plan().attributes).not.toEqual(plan({}, { visibleFields: ["weight"] }).attributes);
   });
 
   it("реестр покрывает все поля товара из спецификации", () => {
@@ -194,25 +179,21 @@ describe("поля товара Bazon", () => {
     expect(spec.filter((k) => !known.has(k))).toEqual([]);
   });
 
-  it("админка видит поля словаря и замеченные в товарах", () => {
-    const list = listFieldsForAdmin(
+  it("каталог полей: реестр, словарь Bazon и замеченные в товарах", () => {
+    const list = listBazonFields(
       [...dictionary.values()].map((d) => ({ key: d.key, label: d.label })),
       ["mystery_field"],
-      null,
     );
     const byKey = new Map(list.map((f) => [f.key, f]));
-    expect(byKey.get("warranty_days")).toMatchObject({ label: "Гарантия, дней", visible: false });
-    expect(byKey.get("mystery_field")).toMatchObject({ visible: false });
-    expect(byKey.get("front_back")).toMatchObject({ label: "Перед/зад", visible: true });
+    expect(byKey.get("warranty_days")?.label).toBe("Гарантия, дней");
+    expect(byKey.has("mystery_field")).toBe(true);
+    expect(byKey.get("front_back")).toMatchObject({ label: "Перед/зад", group: "part" });
+    expect(byKey.get("comment")?.group).toBe("internal");
     expect(byKey.has("used")).toBe(false);
   });
 
   it("порядок строк — порядок реестра, незнакомые — в конце", () => {
-    const rows = buildAttributes(
-      { zz_extra: "1", weight: "2", partname_name: "Фара" },
-      new Map(),
-      visibleFieldSet(["zz_extra", "weight", "partname_name"]),
-    );
+    const rows = buildAttributes({ zz_extra: "1", weight: "2", partname_name: "Фара" }, new Map());
     expect(rows.map((r) => r.key)).toEqual(["partname_name", "weight", "zz_extra"]);
   });
 });

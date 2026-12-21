@@ -15,6 +15,8 @@ import { Breadcrumbs } from "@/components/shared/Breadcrumbs";
 import { formatPrice } from "@/lib/utils";
 import { PartAttributeRows } from "@/components/parts/PartAttributes";
 import { coversConditionNote, coversOriginNote, readPartAttributes, readVideoUrl } from "@/lib/parts/attributes";
+import { cardAttributes, cardShowsVideo } from "@/lib/parts/card-fields";
+import { loadCardFieldsConfig } from "@/lib/parts/card-fields-config";
 
 interface Props {
   params: Promise<{ oem: string }>;
@@ -184,7 +186,11 @@ export default async function PartByOemPage({ params, searchParams }: Props) {
   const variants = ref.parts;
   const shown = pickShown(variants, requestedSku(sp));
   const qty = shown ? availableQty(shown) : 0;
-  const attributes = shown ? readPartAttributes(shown.attributes) : [];
+  // Что показать покупателю — одна конфигурация витрины на все товары.
+  const cardConfig = await loadCardFieldsConfig();
+  const allAttributes = shown ? readPartAttributes(shown.attributes) : [];
+  const attributes = cardAttributes(allAttributes, cardConfig);
+  const videoUrl = shown && cardShowsVideo(cardConfig) ? readVideoUrl(shown.videoUrl) : null;
 
   const fitments = [...ref.fitments].sort((a, b) =>
     a.generation.code.localeCompare(b.generation.code),
@@ -277,13 +283,13 @@ export default async function PartByOemPage({ params, searchParams }: Props) {
                 <span className="text-sm font-medium text-right break-words min-w-0">{shown.conditionNote}</span>
               </div>
             ) : null}
-            {shown.originNote && !coversOriginNote(attributes) ? (
+            {shown.originNote && !coversOriginNote(attributes, allAttributes) ? (
               <div className="flex justify-between gap-4 py-3">
                 <span className="text-sm text-[var(--foreground-muted)] shrink-0">Происхождение</span>
                 <span className="text-sm font-medium text-right break-words min-w-0">{shown.originNote}</span>
               </div>
             ) : null}
-            <PartAttributeRows rows={attributes} videoUrl={readVideoUrl(shown.videoUrl)} />
+            <PartAttributeRows rows={attributes} videoUrl={videoUrl} />
           </div>
         </div>
       ) : null}
