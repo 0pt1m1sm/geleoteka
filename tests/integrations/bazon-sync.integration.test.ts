@@ -229,8 +229,10 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(used?.part.sku).toBe("A4638201261-U1");
     // Склад 2 не выбран — его пять штук на витрину не идут.
     expect(used?.stock?.quantity).toBe(1);
-    // Внутренняя заметка Bazon на сайт не попала.
-    expect(JSON.stringify(used?.part)).not.toContain("внутреннее");
+    // Внутренняя заметка Bazon не попала в тексты карточки (в характеристиках
+    // она лежит как данные, показ решает конфигурация — см. тест ниже).
+    const texts = [used?.part.name, used?.part.description, used?.part.conditionNote, used?.part.originNote];
+    expect(JSON.stringify(texts)).not.toContain("внутреннее");
 
     const movements = await db.stockMovement.findMany({ where: { sourceType: sync.SYNC_SOURCE_TYPE } });
     expect(movements.length).toBe(6);
@@ -249,39 +251,39 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(await db.stockMovement.count()).toBe(before);
   });
 
-  it("характеристики: ключи расшифрованы, выбор полей владельца применяется следующим проходом", async () => {
+  it("характеристики: у товара все поля, ключи расшифрованы; показ — одна конфигурация, без пересинхронизации", async () => {
     put({ id: 2, condition: "80", weight: "2.5" });
     let r = await run();
     expect(r.status).toBe("ok");
-    let used = await partOf(2);
+    const used = await partOf(2);
     expect(used?.part.conditionNote).toBe("Хорошее");
-    expect(used?.part.attributes).toEqual([
-      { key: "condition", label: "Состояние", value: "Хорошее" },
-      { key: "weight", label: "Вес, кг", value: "2.5" },
-    ]);
-    expect(JSON.stringify(used?.part)).not.toContain("внутреннее");
+    expect(used?.part.attributes).toEqual(
+      expect.arrayContaining([
+        { key: "condition", label: "Состояние", value: "Хорошее" },
+        { key: "weight", label: "Вес, кг", value: "2.5" },
+        // Внутреннее хранится как данные — показ решает конфигурация.
+        { key: "comment", label: "Комментарий", value: "внутреннее" },
+      ]),
+    );
     const conn = await db.integrationConnection.findUnique({ where: { id: connectionId } });
     expect(conn.settings.fieldDefs.map((f: { key: string }) => f.key)).toContain("comment");
     expect(conn.settings.seenFields).toEqual(expect.arrayContaining(["comment", "condition", "weight", "mfrnumber"]));
 
-    // Владелец выбрал только комментарий — меняются карточки, без правок в Bazon.
-    await db.integrationConnection.update({
-      where: { id: connectionId },
-      data: { settings: { ...conn.settings, visibleFields: ["comment"] } },
-    });
-    r = await run();
-    expect(r.status === "ok" && r.stats.updated).toBe(6);
-    used = await partOf(2);
-    expect(used?.part.attributes).toEqual([{ key: "comment", label: "Комментарий", value: "внутреннее" }]);
+    const { readPartAttributes } = await import("@/lib/parts/attributes");
+    const { cardAttributes, cardConfigFrom } = await import("@/lib/parts/card-fields");
+    const shownWith = (fields: unknown) => cardAttributes(readPartAttributes(used?.part.attributes), cardConfigFrom(fields));
 
-    // Вернуть умолчание и дать проходу сойтись — следующие тесты ждут тишины.
-    await db.integrationConnection.update({
-      where: { id: connectionId },
-      data: { settings: { ...conn.settings, visibleFields: null } },
-    });
-    await run();
+    // Умолчание витрины: внутреннего нет.
+    expect(shownWith(undefined).map((x) => x.key)).toEqual(["condition"]);
+
+    // Владелец меняет конфигурацию — товары и проходы это не трогает.
+    const cfg = await db.productCardConfig.create({ data: { fields: ["comment", "weight"] } });
+    expect(cfg.tenantId).toBe(tenantId);
     r = await run();
     expect(r.status === "ok" && r.stats.unchanged).toBe(6);
+    const saved = await db.productCardConfig.findFirst();
+    expect(shownWith(saved.fields).map((x) => x.label)).toEqual(["Комментарий", "Вес, кг"]);
+    await db.productCardConfig.delete({ where: { id: cfg.id } });
   });
 
   it("наш остаток, ушедший от Bazon (списание упаковкой), возвращается к Bazon, хотя в Bazon ничего не менялось", async () => {

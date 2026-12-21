@@ -33,12 +33,23 @@ export function readPartAttributes(raw: unknown): PartAttributeRow[] {
  * Заметки о состоянии и происхождении у товара из Bazon собраны из тех же
  * полей, что идут строками характеристик. Показывать их второй раз незачем.
  */
-export function coversConditionNote(rows: readonly PartAttributeRow[]): boolean {
-  return rows.some((r) => r.key === "condition");
+export function coversConditionNote(shown: readonly PartAttributeRow[]): boolean {
+  return shown.some((r) => r.key === "condition");
 }
 
-export function coversOriginNote(rows: readonly PartAttributeRow[]): boolean {
-  return rows.some((r) => r.key.startsWith("carsrc_"));
+/** Поля донора, из которых синхронизация собирает «Происхождение». */
+const ORIGIN_KEYS = new Set(["carsrc_mark", "carsrc_model", "carsrc_body", "carsrc_year", "carsrc_motor"]);
+
+/**
+ * «Происхождение» собрано из полей донора. Убираем его, только если ВСЕ
+ * заполненные у товара поля донора уже показаны строками: одна «модель»
+ * без марки и года полную строку не заменяет.
+ */
+export function coversOriginNote(shown: readonly PartAttributeRow[], all: readonly PartAttributeRow[]): boolean {
+  const donor = all.filter((r) => ORIGIN_KEYS.has(r.key)).map((r) => r.key);
+  if (!donor.length) return false;
+  const shownKeys = new Set(shown.map((r) => r.key));
+  return donor.every((k) => shownKeys.has(k));
 }
 
 /** Ссылка на видео для карточки: только https. */

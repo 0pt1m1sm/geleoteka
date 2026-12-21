@@ -73,7 +73,8 @@ export type AuditAction =
   | "integration.settings_update"
   | "integration.mode_change"
   | "integration.sync_manual"
-  | "integration.disconnect";
+  | "integration.disconnect"
+  | "settings.product_card_update";
 
 export const AUDIT_ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   "user.create": "Создание пользователя",
@@ -124,6 +125,7 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   "integration.mode_change": "Смена режима интеграции",
   "integration.sync_manual": "Ручной запуск синхронизации",
   "integration.disconnect": "Отключение интеграции",
+  "settings.product_card_update": "Изменение полей карточки товара",
 };
 
 export interface AuditActor {
@@ -149,7 +151,8 @@ export interface AuditInput {
     | "TelegramUpdate"
     | "StaffNotificationDelivery"
     | "BlogPost"
-    | "IntegrationConnection";
+    | "IntegrationConnection"
+    | "ProductCardConfig";
   targetId?: string | null;
   /** How the target was known at the time — a name, a number, a role label. */
   targetLabel?: string | null;

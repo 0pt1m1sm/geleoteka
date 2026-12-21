@@ -158,6 +158,7 @@ describe("filterNavForPermissions", () => {
     ).toEqual([
       "/admin/settings/integrations",
       "/admin/settings/bazon",
+      "/admin/settings/product-card",
       "/admin/settings/inbound-log",
     ]);
   });

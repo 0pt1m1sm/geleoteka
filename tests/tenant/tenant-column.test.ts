@@ -47,6 +47,8 @@ const BORN_MULTI_TENANT = new Set([
   "ExternalLink",
   "IntegrationIssue",
   "IntegrationRun",
+  // Конфигурация карточки товара (миграция 20261222090000_product_card_config).
+  "ProductCardConfig",
 ]);
 
 describe("колонка арендатора в схеме", () => {
@@ -85,7 +87,8 @@ describe("колонка арендатора в схеме", () => {
     // таблицу — на общей базе это чужие строки в буфере и лишняя нагрузка.
     const unindexed = [...blocks.entries()]
       .filter(([, body]) => hasTenantId(body) && !tenantInPrimaryKey(body))
-      .filter(([, body]) => !/@@index\(\[tenantId\]\)/.test(body))
+      // Уникальный ключ по арендатору (одна строка на арендатора) — тоже индекс.
+      .filter(([, body]) => !/@@index\(\[tenantId\]\)/.test(body) && !/^\s+tenantId\s+String\??\s+@unique\b/m.test(body))
       .map(([name]) => name);
     expect(unindexed, `без индекса: ${unindexed.join(", ")}`).toEqual([]);
   });

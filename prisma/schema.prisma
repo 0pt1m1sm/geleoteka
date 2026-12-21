@@ -3116,3 +3116,17 @@ model IntegrationRun {
   @@index([connectionId, startedAt])
   @@index([tenantId])
 }
+
+/// Конфигурация карточки товара на витрине: какие характеристики видит
+/// покупатель и в каком порядке. ОДНА на арендатора и на все товары сразу.
+/// Сами характеристики лежат у товара полностью (Part.attributes) — здесь
+/// решается только показ, применяется при выводе, без пересинхронизации.
+/// Нет строки — действует умолчание (lib/parts/card-fields.ts).
+model ProductCardConfig {
+  tenantId        String   @unique
+  id              String   @id @default(cuid())
+  /// Ключи полей в порядке показа: ["condition", "manufacturer", …].
+  fields          Json     @default("[]")
+  updatedAt       DateTime @updatedAt
+  updatedByUserId String?
+}

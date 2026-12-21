@@ -12,6 +12,8 @@ import { AddToCartButton } from "@/components/parts/AddToCartButton";
 import { VariantList } from "@/components/parts/VariantList";
 import { PartAttributeRows } from "@/components/parts/PartAttributes";
 import { readPartAttributes, readVideoUrl } from "@/lib/parts/attributes";
+import { cardAttributes, cardShowsVideo } from "@/lib/parts/card-fields";
+import { loadCardFieldsConfig } from "@/lib/parts/card-fields-config";
 import { ImageGallery } from "@/components/shared/ImageGallery";
 import { pageSeo } from "@/lib/seo";
 import { buildProductJsonLd } from "@/lib/seo-jsonld";
@@ -252,10 +254,11 @@ export default async function PartDetailPage({ params, searchParams }: Props) {
   // Сюда доходит либо хозяин, либо деталь без активных вариантов вовсе.
   if (!p.isActive) notFound();
 
-  // Адрес самовывоза читаем ПОСЛЕ редиректов: запросу, который уходит на
-  // другой адрес, он не нужен, а лишний поход в CMS на каждый такой запрос —
-  // это работа впустую.
-  const pickupAddress = await getCMS("contacts.address", "");
+  // Адрес самовывоза и конфигурацию карточки читаем ПОСЛЕ редиректов:
+  // запросу, который уходит на другой адрес, они не нужны, а лишний поход в
+  // базу на каждый такой запрос — это работа впустую. Конфигурация карточки —
+  // одна на витрину: что из характеристик видит покупатель.
+  const [pickupAddress, cardConfig] = await Promise.all([getCMS("contacts.address", ""), loadCardFieldsConfig()]);
 
   const requestedSku = requestedVariantSku(sp);
   const selected = requestedSku ? variants.find((v) => v.sku === requestedSku) : undefined;
@@ -394,7 +397,10 @@ export default async function PartDetailPage({ params, searchParams }: Props) {
                       : "Продан"}
                 </span>
               </div>
-              <PartAttributeRows rows={readPartAttributes(p.attributes)} videoUrl={readVideoUrl(p.videoUrl)} />
+              <PartAttributeRows
+                rows={cardAttributes(readPartAttributes(p.attributes), cardConfig)}
+                videoUrl={cardShowsVideo(cardConfig) ? readVideoUrl(p.videoUrl) : null}
+              />
             </div>
           </div>
 
