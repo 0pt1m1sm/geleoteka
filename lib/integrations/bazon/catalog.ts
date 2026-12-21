@@ -5,12 +5,25 @@
  * витрине», и они проверяются тестами на голых данных.
  *
  * Что публикуется: название, состояние, розничная цена, фото, текст «для
- * объявлений», описание состояния и донор б/у. Что НЕ публикуется никогда:
- * внутренние заметки Bazon (`comment`, `note*`), себестоимость, полки — это
- * рабочие данные склада, а не текст для покупателя.
+ * объявлений» и характеристики — те поля Bazon, что владелец отметил в
+ * админке (реестр и умолчания — `fields.ts`). Внутренние заметки (`comment`,
+ * `note*`), полки и склады по умолчанию выключены. Себестоимость Bazon в
+ * товаре не отдаёт вовсе.
  */
 
 import { normalizeOem } from "@/lib/part-reference";
+import {
+  buildAttributes,
+  collectRawFields,
+  decodeField,
+  parseCharDictionary,
+  safeVideoUrl,
+  visibleFieldSet,
+  FIELD_KEY_RE,
+  type BazonDictionary,
+  type PartAttribute,
+  type RawFields,
+} from "@/lib/integrations/bazon/fields";
 
 // ── Разбор ответов ─────────────────────────────────────────────────────────────
 
@@ -38,8 +51,8 @@ export interface BazonProduct {
   partname: string | null;
   manufacturer: string | null;
   advertText: string | null;
-  conditionText: string | null;
-  donor: string | null;
+  /** Все непустые скалярные поля товара как пришли (ключи справочников — ключами). */
+  fields: RawFields;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -86,9 +99,6 @@ function parseProduct(r: unknown): BazonProduct | null {
       });
     }
   }
-  const donorParts = [part.carsrc_mark, part.carsrc_model, part.carsrc_body, part.carsrc_year, part.carsrc_motor]
-    .map(str)
-    .filter((x): x is string => Boolean(x));
   return {
     id,
     name: str(o.name) ?? "",
@@ -101,8 +111,7 @@ function parseProduct(r: unknown): BazonProduct | null {
     partname: str(part.partname_name),
     manufacturer: str(part.manufacturer),
     advertText: str(chars.comment_for_advert),
-    conditionText: str(chars.condition),
-    donor: donorParts.length ? donorParts.join(" ") : null,
+    fields: collectRawFields(o),
   };
 }
 
@@ -134,19 +143,7 @@ export function parseProductsPage(body: unknown): ProductsPage {
 
 /** Значения поля «состояние» (`used`) из getCategoryChars: ключ → подпись. */
 export function parseConditionNames(body: unknown): Map<string, string> {
-  const out = new Map<string, string>();
-  const chars = (body as { chars?: unknown })?.chars;
-  if (!Array.isArray(chars)) return out;
-  for (const c of chars) {
-    const co = c as Record<string, unknown>;
-    if (co?.field_name !== "used" || !Array.isArray(co.values)) continue;
-    for (const v of co.values) {
-      const value = (v as { value?: unknown })?.value;
-      const name = (v as { name?: unknown })?.name;
-      if (typeof value === "string" && typeof name === "string") out.set(value, name);
-    }
-  }
-  return out;
+  return new Map(parseCharDictionary(body).get("used")?.values ?? []);
 }
 
 // ── Настройки подключения ──────────────────────────────────────────────────────
@@ -166,6 +163,12 @@ export interface BazonSettings {
   storages: BazonStorage[];
   /** Логин API-пользователя — не секрет, показывается в админке. */
   login: string | null;
+  /** Поля Bazon, которые идут в характеристики карточки; null — умолчание (fields.ts). */
+  visibleFields: string[] | null;
+  /** Поля из словаря Bazon с подписями — для выбора в админке. */
+  fieldDefs: Array<{ key: string; label: string }>;
+  /** Поля, замеченные в товарах, — на случай, если словарь о них молчит. */
+  seenFields: string[];
 }
 
 export const DEFAULT_BAZON_API_BASE_URL = "https://geleoteka.baz-on.ru/external-api/v2";
@@ -191,6 +194,20 @@ export function parseSettings(raw: unknown): BazonSettings {
     nullCondition,
     storages,
     login: typeof o.login === "string" && o.login ? o.login : null,
+    visibleFields: Array.isArray(o.visibleFields)
+      ? o.visibleFields.filter((k): k is string => typeof k === "string" && FIELD_KEY_RE.test(k))
+      : null,
+    fieldDefs: Array.isArray(o.fieldDefs)
+      ? (o.fieldDefs as unknown[]).flatMap((f) => {
+          const fo = f as Record<string, unknown>;
+          return typeof fo?.key === "string" && FIELD_KEY_RE.test(fo.key) && typeof fo.label === "string"
+            ? [{ key: fo.key, label: fo.label }]
+            : [];
+        })
+      : [],
+    seenFields: Array.isArray(o.seenFields)
+      ? o.seenFields.filter((k): k is string => typeof k === "string" && FIELD_KEY_RE.test(k))
+      : [],
   };
 }
 
@@ -251,6 +268,9 @@ export interface PlannedPart {
   sellable: boolean;
   /** OEM-ключ для связи с существующей номенклатурой. */
   oem: string | null;
+  /** Характеристики для карточки: только видимые поля, значения расшифрованы. */
+  attributes: PartAttribute[];
+  videoUrl: string | null;
 }
 
 export type PlanResult =
@@ -307,8 +327,9 @@ export function freeStock(rows: readonly BazonStockRow[], storageIds: readonly n
 
 export function planProduct(
   p: BazonProduct,
-  ctx: { settings: BazonSettings; conditionNames: ReadonlyMap<string, string> },
+  ctx: { settings: BazonSettings; conditionNames: ReadonlyMap<string, string>; dictionary?: BazonDictionary },
 ): PlanResult {
+  const dict: BazonDictionary = ctx.dictionary ?? new Map();
   if (p.type !== "part") return { kind: "skip", reason: "NOT_A_PART" };
 
   const condition = classifyCondition(p.used, ctx.conditionNames, ctx.settings.nullCondition);
@@ -344,6 +365,13 @@ export function planProduct(
   }
 
   const name = clip(p.name, MAX_NAME) ?? clip(p.partname, MAX_NAME) ?? article;
+  const visible = visibleFieldSet(ctx.settings.visibleFields);
+  // Состояние и донор — по-человечески: ключ справочника расшифрован словарём.
+  const conditionText = p.fields.condition ? decodeField("condition", p.fields.condition, dict) : null;
+  const donor = ["carsrc_mark", "carsrc_model", "carsrc_body", "carsrc_year", "carsrc_motor"]
+    .map((k) => (p.fields[k] ? decodeField(k, p.fields[k], dict) : null))
+    .filter((x): x is string => Boolean(x))
+    .join(" ");
   const stock = freeStock(p.byStorages, ctx.settings.storageIds);
   const sellable =
     price !== null && price > 0 && (stock > 0 || (condition === "NEW" && ctx.settings.showOutOfStock));
@@ -358,13 +386,15 @@ export function planProduct(
       condition,
       name,
       description: clip(p.advertText, MAX_DESCRIPTION),
-      conditionNote: condition === "NEW" ? null : clip(p.conditionText, MAX_CONDITION_NOTE),
-      originNote: condition === "NEW" ? null : clip(p.donor, MAX_ORIGIN_NOTE),
+      conditionNote: condition === "NEW" ? null : clip(conditionText, MAX_CONDITION_NOTE),
+      originNote: condition === "NEW" ? null : clip(donor || null, MAX_ORIGIN_NOTE),
       price,
       photos,
       stock,
       sellable,
       oem: rawArticle ? normalizeOem(rawArticle) || null : null,
+      attributes: buildAttributes(p.fields, dict, visible),
+      videoUrl: visible.has("video_url") ? safeVideoUrl(p.fields.video_url) : null,
     },
   };
 }

@@ -17,12 +17,12 @@ import { BazonError, bazonRevoke, isAllowedBazonUrl } from "@/lib/integrations/b
 import { BazonSession, sealCredentials } from "@/lib/integrations/bazon/session";
 import {
   DEFAULT_BAZON_API_BASE_URL,
-  parseConditionNames,
   parseProductsPage,
   parseSettings,
   parseStorages,
   type BazonStorage,
 } from "@/lib/integrations/bazon/catalog";
+import { FIELD_KEY_RE, parseCharDictionary } from "@/lib/integrations/bazon/fields";
 import { PROCESS_LEASE_OWNER, bazonTransport, loadBazonConnection } from "@/lib/integrations/bazon/runtime";
 
 const PAGE = "/admin/settings/bazon";
@@ -132,11 +132,13 @@ export async function testBazonConnection(): Promise<BazonTestResult> {
       },
     });
     const storages = parseStorages(await bz.get("/getStorages", { limit: 500 }));
-    const conditions = [...parseConditionNames(await bz.get("/getCategoryChars", { category_id: 1 })).values()];
+    const dictionary = parseCharDictionary(await bz.get("/getCategoryChars", { category_id: 1 }));
+    const conditions = [...(dictionary.get("used")?.values.values() ?? [])];
+    const fieldDefs = [...dictionary.values()].map((d) => ({ key: d.key, label: d.label }));
     const page = parseProductsPage(await bz.get("/getProducts", { category_id: 1, limit: 1 }));
     await db.integrationConnection.update({
       where: { id: conn.id },
-      data: { settings: { ...(conn.settings ?? {}), storages }, lastErrorCode: null },
+      data: { settings: { ...(conn.settings ?? {}), storages, fieldDefs }, lastErrorCode: null },
     });
     revalidatePath(PAGE);
     return {
@@ -167,11 +169,17 @@ export async function saveBazonSettings(_prev: BazonActionState | null, formData
   const nullConditionRaw = String(formData.get("nullCondition") ?? "SKIP");
   const nullCondition = ["SKIP", "NEW", "USED"].includes(nullConditionRaw) ? nullConditionRaw : "SKIP";
   if (known.length && !storageIds.length) return { error: "Выберите хотя бы один склад Bazon" };
+  // Список полей есть в форме всегда; маркер отличает «сняли все» от старой
+  // формы без списка (тогда выбор не трогаем).
+  const visibleFields =
+    formData.get("visibleFieldsPresent") === "1"
+      ? [...new Set(formData.getAll("visibleFields").map(String).filter((k) => FIELD_KEY_RE.test(k)))]
+      : parseSettings(conn.settings).visibleFields;
 
   await db.integrationConnection.update({
     where: { id: conn.id },
     data: {
-      settings: { ...(conn.settings ?? {}), storageIds, showOutOfStock, nullCondition },
+      settings: { ...(conn.settings ?? {}), storageIds, showOutOfStock, nullCondition, visibleFields },
       // Настройки меняют результат — пересчитать сразу, не ждать интервала.
       ...(conn.mode === "SHADOW" || conn.mode === "READ_APPLY" ? { syncRequestedAt: new Date() } : {}),
     },
@@ -182,7 +190,7 @@ export async function saveBazonSettings(_prev: BazonActionState | null, formData
     targetType: "IntegrationConnection",
     targetId: conn.id,
     targetLabel: "Bazon",
-    metadata: { storageIds, showOutOfStock, nullCondition },
+    metadata: { storageIds, showOutOfStock, nullCondition, visibleFields },
   });
   revalidatePath(PAGE);
   return { error: null, message: "Настройки сохранены" };

@@ -33,8 +33,13 @@ function product(over: Partial<BazonProduct> = {}): BazonProduct {
     partname: "Фара",
     manufacturer: "Mercedes-Benz",
     advertText: "Отличное состояние",
-    conditionText: "Царапина на стекле",
-    donor: "Mercedes G 463 2015",
+    fields: {
+      condition: "Царапина на стекле",
+      carsrc_mark: "Mercedes",
+      carsrc_model: "G",
+      carsrc_body: "463",
+      carsrc_year: "2015",
+    },
     ...over,
   };
 }

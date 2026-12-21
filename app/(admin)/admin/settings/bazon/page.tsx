@@ -19,6 +19,7 @@ import {
   BazonSyncButton,
   BazonTestButton,
 } from "@/components/admin/integrations/BazonForms";
+import { listFieldsForAdmin } from "@/lib/integrations/bazon/fields";
 
 const MODE_LABEL: Record<string, { label: string; variant: "neutral" | "success" | "warning" | "info" }> = {
   OFF: { label: "Выключено", variant: "neutral" },
@@ -151,6 +152,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
               storageIds={settings.storageIds}
               showOutOfStock={settings.showOutOfStock}
               nullCondition={settings.nullCondition}
+              fields={listFieldsForAdmin(settings.fieldDefs, settings.seenFields, settings.visibleFields)}
             />
           </CardContent>
         </Card>

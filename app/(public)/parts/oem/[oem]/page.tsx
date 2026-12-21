@@ -13,6 +13,8 @@ import { PartRequestForm } from "@/components/parts/PartRequestForm";
 import { ImageGallery } from "@/components/shared/ImageGallery";
 import { Breadcrumbs } from "@/components/shared/Breadcrumbs";
 import { formatPrice } from "@/lib/utils";
+import { PartAttributeRows } from "@/components/parts/PartAttributes";
+import { coversConditionNote, coversOriginNote, readPartAttributes, readVideoUrl } from "@/lib/parts/attributes";
 
 interface Props {
   params: Promise<{ oem: string }>;
@@ -25,6 +27,8 @@ interface RawRefVariant extends VariantForList {
   name: string;
   description: string | null;
   photos: string[];
+  attributes: unknown;
+  videoUrl: string | null;
 }
 
 interface RefDetail {
@@ -86,6 +90,8 @@ const getReferenceByOem = cache(async (oem: string) => {
           conditionNote: true,
           originNote: true,
           photos: true,
+          attributes: true,
+          videoUrl: true,
           // reserved НУЖЕН: у штучной б/у позиции резерв под открытой сметой
           // означает, что купить её нельзя (решение Р8).
           stockItems: { select: { quantity: true, reserved: true } },
@@ -178,13 +184,14 @@ export default async function PartByOemPage({ params, searchParams }: Props) {
   const variants = ref.parts;
   const shown = pickShown(variants, requestedSku(sp));
   const qty = shown ? availableQty(shown) : 0;
+  const attributes = shown ? readPartAttributes(shown.attributes) : [];
 
   const fitments = [...ref.fitments].sort((a, b) =>
     a.generation.code.localeCompare(b.generation.code),
   );
 
   return (
-    <div className="container-page py-8">
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
       <Breadcrumbs
         items={[
           { name: "Главная", href: "/" },
@@ -249,6 +256,37 @@ export default async function PartByOemPage({ params, searchParams }: Props) {
           )}
         </div>
       </div>
+
+      {shown ? (
+        <div className="mb-10">
+          <h2 className="text-lg font-semibold mb-3">Характеристики</h2>
+          <div className="card divide-y divide-[var(--border)]">
+            <div className="flex justify-between gap-4 py-3">
+              <span className="text-sm text-[var(--foreground-muted)]">Номер детали</span>
+              <span className="text-sm font-mono font-medium">{ref.oem}</span>
+            </div>
+            <div className="flex justify-between gap-4 py-3">
+              <span className="text-sm text-[var(--foreground-muted)]">Новая / б/у</span>
+              <span className="text-sm font-medium">
+                {shown.condition === "NEW" ? "Новая" : shown.condition === "USED" ? "Б/у" : "Восстановленная"}
+              </span>
+            </div>
+            {shown.conditionNote && !coversConditionNote(attributes) ? (
+              <div className="flex justify-between gap-4 py-3">
+                <span className="text-sm text-[var(--foreground-muted)] shrink-0">Описание состояния</span>
+                <span className="text-sm font-medium text-right break-words min-w-0">{shown.conditionNote}</span>
+              </div>
+            ) : null}
+            {shown.originNote && !coversOriginNote(attributes) ? (
+              <div className="flex justify-between gap-4 py-3">
+                <span className="text-sm text-[var(--foreground-muted)] shrink-0">Происхождение</span>
+                <span className="text-sm font-medium text-right break-words min-w-0">{shown.originNote}</span>
+              </div>
+            ) : null}
+            <PartAttributeRows rows={attributes} videoUrl={readVideoUrl(shown.videoUrl)} />
+          </div>
+        </div>
+      ) : null}
 
       <VariantList
         variants={variants}

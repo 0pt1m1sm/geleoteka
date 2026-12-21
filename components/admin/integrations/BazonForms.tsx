@@ -2,6 +2,9 @@
 
 import { useActionState, useState, useTransition } from "react";
 import { Alert, Button, Checkbox, Input, Select } from "@/components/ui";
+import { GROUP_LABELS, type BazonFieldGroup } from "@/lib/integrations/bazon/fields";
+
+const FIELD_GROUP_ORDER: BazonFieldGroup[] = ["part", "donor", "logistics", "wheel", "compliance", "service", "internal"];
 import {
   disconnectBazon,
   requestBazonSync,
@@ -97,11 +100,13 @@ export function BazonSettingsForm({
   storageIds,
   showOutOfStock,
   nullCondition,
+  fields,
 }: {
   storages: Array<{ id: number; name: string; isHidden: boolean }>;
   storageIds: number[] | null;
   showOutOfStock: boolean;
   nullCondition: string;
+  fields: Array<{ key: string; label: string; group: BazonFieldGroup; visible: boolean }>;
 }): React.ReactElement {
   const [state, action, pending] = useActionState(saveBazonSettings, null);
   const selected = new Set(storageIds ?? storages.filter((s) => !s.isHidden).map((s) => s.id));
@@ -135,6 +140,38 @@ export function BazonSettingsForm({
         <option value="NEW">считать новыми</option>
         <option value="USED">считать б/у</option>
       </Select>
+      <fieldset className="space-y-3">
+        <legend className="text-sm font-medium mb-1">Поля Bazon в карточке товара</legend>
+        <p className="text-xs text-[var(--foreground-muted)]">
+          Отмеченные поля показываются покупателю в «Характеристиках», если у товара они заполнены. Подписи — как в
+          Bazon. Изменения применятся при следующем проходе.
+        </p>
+        <input type="hidden" name="visibleFieldsPresent" value="1" />
+        {FIELD_GROUP_ORDER.map((group) => {
+          const items = fields.filter((f) => f.group === group);
+          if (!items.length) return null;
+          return (
+            <div key={group}>
+              <p className="text-xs uppercase tracking-wide text-[var(--foreground-muted)] mb-1">
+                {GROUP_LABELS[group]}
+                {group === "internal" ? " — рабочие данные склада, покупателю обычно не нужны" : ""}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                {items.map((f) => (
+                  <Checkbox
+                    key={f.key}
+                    id={`bazon-field-${f.key}`}
+                    name="visibleFields"
+                    value={f.key}
+                    defaultChecked={f.visible}
+                    label={f.label}
+                  />
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </fieldset>
       <Result state={state} />
       <Button type="submit" isLoading={pending} disabled={pending}>
         Сохранить настройки

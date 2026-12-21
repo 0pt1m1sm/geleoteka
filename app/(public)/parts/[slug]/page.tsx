@@ -10,6 +10,8 @@ import { getCMS } from "@/lib/cms";
 import { trimLabel } from "@/lib/vehicle-catalog-types";
 import { AddToCartButton } from "@/components/parts/AddToCartButton";
 import { VariantList } from "@/components/parts/VariantList";
+import { PartAttributeRows } from "@/components/parts/PartAttributes";
+import { readPartAttributes, readVideoUrl } from "@/lib/parts/attributes";
 import { ImageGallery } from "@/components/shared/ImageGallery";
 import { pageSeo } from "@/lib/seo";
 import { buildProductJsonLd } from "@/lib/seo-jsonld";
@@ -392,6 +394,7 @@ export default async function PartDetailPage({ params, searchParams }: Props) {
                       : "Продан"}
                 </span>
               </div>
+              <PartAttributeRows rows={readPartAttributes(p.attributes)} videoUrl={readVideoUrl(p.videoUrl)} />
             </div>
           </div>
 
