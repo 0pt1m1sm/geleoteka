@@ -6,6 +6,7 @@ import { tenantDb } from "@/lib/tenant/scoped-db";
 import { getActiveModelsWithTrims } from "@/lib/vehicle-catalog";
 import { PartEditForm } from "@/components/admin/PartEditForm";
 import { StockHistory } from "@/components/admin/StockHistory";
+import { isExternallyManaged } from "@/lib/integrations/bazon/holds";
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -17,7 +18,7 @@ export default async function EditPartPage({ params }: Props) {
   await requireRole(["ADMIN", "MANAGER"]);
   const { id } = await params;
 
-  const [part, categories, models] = await Promise.all([
+  const [part, categories, models, externallyManaged] = await Promise.all([
     db.part.findUnique({
       where: { id },
       include: {
@@ -28,6 +29,7 @@ export default async function EditPartPage({ params }: Props) {
     }),
     db.partCategory.findMany({ orderBy: { sortOrder: "asc" } }),
     getActiveModelsWithTrims(),
+    isExternallyManaged(db, id),
   ]);
 
   if (!part) notFound();
@@ -64,7 +66,7 @@ export default async function EditPartPage({ params }: Props) {
   return (
     <div className="max-w-2xl">
       <h1 className="text-display text-2xl font-bold mb-6">Редактировать запчасть</h1>
-      <PartEditForm part={serialized} categories={cats} models={models} />
+      <PartEditForm part={serialized} categories={cats} models={models} externallyManaged={externallyManaged} />
       <StockHistory partId={p.id as string} />
     </div>
   );

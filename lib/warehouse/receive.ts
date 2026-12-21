@@ -1,6 +1,7 @@
 import { recordMovement, placeStock, removeFromBin, WmsError, type DbClientPort } from "@/lib/wms/public";
 import { syncSoldOutUsedPart, type SoldOutClient } from "../parts/sold-out";
 import { TENANT_KEY, defaultWarehouseId } from "@/lib/wms-host";
+import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/integrations/bazon/holds";
 
 export type SupplierOrderStatus =
   | "DRAFT"
@@ -86,6 +87,9 @@ export async function applyReceive(client: DbClientPort, input: ApplyReceiveInpu
 
   if (!line || line.orderId !== orderId) return { error: "Позиция не найдена" };
   if (line.type !== "PART" || !line.partId) return { error: "Можно принимать только запчасти" };
+  // Остатком товара из Bazon владеет Bazon: приёмка у нас была бы стёрта
+  // ближайшей синхронизацией. Принимать такой товар нужно в Bazon.
+  if (await isExternallyManaged(client, line.partId)) return { error: EXTERNAL_STOCK_MESSAGE };
 
   // Server-side terminal guard: a terminal order is closed for receiving. The UI
   // renders read-only for these statuses, but that is only a client guard — a

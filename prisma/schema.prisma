@@ -2965,3 +2965,148 @@ model TelegramTestSendThrottle {
   @@id([tenantKey, actorUserId])
   @@index([tenantId])
 }
+
+// ── Интеграции с внешними учётными системами (Bazon) ─────────────────────────
+// План: docs/integrations/bazon-integration-plan.md. Сейчас одностороннее
+// чтение: Bazon — источник истины по каталогу и остаткам, сайт только
+// показывает. Таблицы общие для провайдеров: второй учётный сервис — новая
+// строка IntegrationConnection, а не новая схема.
+
+enum IntegrationProvider {
+  BAZON
+}
+
+/// OFF — ничего не делает. SHADOW — читает и считает расхождения, ничего не
+/// пишет в каталог. READ_APPLY — приводит каталог и остатки к Bazon.
+/// PAUSED — остановлено, данные и связи сохраняются.
+enum IntegrationMode {
+  OFF
+  SHADOW
+  READ_APPLY
+  PAUSED
+}
+
+enum IntegrationIssueStatus {
+  OPEN
+  RESOLVED
+}
+
+/// Подключение арендатора к внешней системе. Секреты (логин, пароль, токены)
+/// хранятся только шифротекстом (lib/integrations/vault.ts) и никогда не
+/// отдаются в интерфейс.
+model IntegrationConnection {
+  tenantId String
+  id       String              @id @default(cuid())
+  provider IntegrationProvider
+  mode     IntegrationMode     @default(OFF)
+
+  /// {login, password} — шифротекст.
+  credentialsEnc  String?   @db.Text
+  accessTokenEnc  String?   @db.Text
+  refreshTokenEnc String?   @db.Text
+  accessExpiresAt DateTime?
+  /// Последний вход по логину: вход аннулирует прежний refresh-токен, и Bazon
+  /// режет частые входы — ограничиваем сами.
+  lastLoginAt     DateTime?
+
+  /// Настройки провайдера: склады, правила показа (lib/integrations/bazon/settings.ts).
+  settings Json @default("{}")
+
+  /// Одна синхронизация на подключение: lease перехватывается по времени.
+  leaseOwner String?
+  leaseUntil DateTime?
+
+  syncRequestedAt     DateTime?
+  lastSyncStartedAt   DateTime?
+  lastSyncFinishedAt  DateTime?
+  lastSuccessAt       DateTime?
+  /// Последний успешный проход в SHADOW — без него READ_APPLY не включается.
+  lastShadowSuccessAt DateTime?
+  lastErrorCode       String?
+  lastErrorAt         DateTime?
+  consecutiveFailures Int       @default(0)
+  nextAttemptAt       DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  links  ExternalLink[]
+  issues IntegrationIssue[]
+  runs   IntegrationRun[]
+
+  @@unique([tenantId, provider])
+  @@index([tenantId])
+}
+
+/// Связь «наша запись ↔ запись внешней системы». Для товара наличие активной
+/// связи значит: остатком и ценой владеет внешняя система, а не наш склад.
+model ExternalLink {
+  tenantId     String
+  id           String  @id @default(cuid())
+  connectionId String
+  /// PART — товар.
+  entityType   String
+  localId      String
+  externalId   String
+  /// ACTIVE — синхронизируется; MISSING — во внешней системе больше не видна
+  /// (архив, удаление): товар снят с витрины, связь сохранена.
+  status       String  @default("ACTIVE")
+  /// Последние применённые значения полей, которые после заведения можно
+  /// править у нас (название, описание): правка у нас не перетирается.
+  applied      Json    @default("{}")
+  lastSeenAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  connection IntegrationConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([connectionId, entityType, externalId])
+  @@unique([connectionId, entityType, localId])
+  @@index([entityType, localId])
+  @@index([tenantId])
+}
+
+/// Что синхронизация не смогла применить сама и показывает человеку.
+/// Одна строка на (вид, внешний id): повтор увеличивает счётчик.
+model IntegrationIssue {
+  tenantId     String
+  id           String                 @id @default(cuid())
+  connectionId String
+  kind         String
+  /// "" для проблем без конкретной внешней записи — NULL в уникальном
+  /// индексе Postgres считал бы каждую строку новой.
+  externalId   String                 @default("")
+  message      String                 @db.Text
+  status       IntegrationIssueStatus @default(OPEN)
+  occurrences  Int                    @default(1)
+  firstSeenAt  DateTime               @default(now())
+  lastSeenAt   DateTime               @default(now())
+  resolvedAt   DateTime?
+
+  connection IntegrationConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([connectionId, kind, externalId])
+  @@index([connectionId, status])
+  @@index([tenantId])
+}
+
+/// Журнал проходов синхронизации: что прочитано, что изменено бы/изменено.
+model IntegrationRun {
+  tenantId     String
+  id           String          @id @default(cuid())
+  connectionId String
+  mode         IntegrationMode
+  startedAt    DateTime        @default(now())
+  finishedAt   DateTime?
+  /// RUNNING | OK | FAILED
+  status       String          @default("RUNNING")
+  errorCode    String?
+  /// Счётчики и выборка расхождений (без секретов и персональных данных).
+  stats        Json            @default("{}")
+
+  connection IntegrationConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@index([connectionId, startedAt])
+  @@index([tenantId])
+}

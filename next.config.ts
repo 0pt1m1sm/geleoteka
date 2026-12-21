@@ -2,6 +2,16 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   serverExternalPackages: ["@prisma/client", "sharp"],
+  // Фото товаров из Bazon (docs/integrations/bazon-integration-plan.md): витрина
+  // показывает их по ссылке. Список совпадает с isAllowedPhotoHost в
+  // lib/integrations/bazon/catalog.ts — фото с другого хоста синхронизация
+  // отбрасывает с предупреждением, а не роняет карточку.
+  images: {
+    remotePatterns: [
+      { protocol: "https", hostname: "baz-on.ru" },
+      { protocol: "https", hostname: "**.baz-on.ru" },
+    ],
+  },
   experimental: {
     // View Transitions API — Next 16 wires <ViewTransition> + browser API for
     // page-to-page cross-fade and shared element morphs.

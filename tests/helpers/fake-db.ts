@@ -508,6 +508,14 @@ export class FakeDb {
     };
   }
 
+  // Связи с внешними системами (Bazon): в складских сценариях товары свои,
+  // связей нет — приёмка и корректировка проходят как раньше.
+  get externalLink() {
+    return {
+      findMany: async () => [] as Array<{ localId: string }>,
+    };
+  }
+
   get supplierOrder() {
     return {
       findUnique: async (args: { where: { id: string }; select?: unknown }) => {

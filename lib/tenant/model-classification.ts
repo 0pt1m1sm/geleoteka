@@ -129,6 +129,12 @@ export const MODEL_CLASSIFICATION: Readonly<Record<string, ModelClassification>>
   StockCountLine: C("StockCountSession"),
   StaffNotificationReceipt: C("StaffNotificationEvent"),
   StaffNotificationDelivery: C("StaffNotificationEvent"),
+
+  // ── Интеграции с внешними учётными системами ───────────────────────────────
+  IntegrationConnection: T("подключение сервиса к своему аккаунту внешней системы; секреты — его"),
+  ExternalLink: T("связи своих записей с внешней системой; при сомнении TENANT, а не наследование"),
+  IntegrationIssue: T(),
+  IntegrationRun: T(),
 };
 
 export interface ClassificationProblem {

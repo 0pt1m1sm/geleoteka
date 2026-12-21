@@ -15,6 +15,7 @@ import { TENANT_KEY, actorId, defaultWarehouseId } from "@/lib/wms-host";
 import { publishPartsOrderCreated } from "@/lib/staff-notifications/business-events";
 import type { StaffNotificationPublishTx } from "@/lib/staff-notifications/publish";
 import { SITE_URL } from "@/lib/site-url";
+import { externallyManagedPartIds, holdForOrder } from "@/lib/integrations/bazon/holds";
 
 interface OrderInput {
   items: { partId: string; quantity: number }[];
@@ -168,7 +169,22 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
         if (available < item.quantity) throw new Error("INSUFFICIENT_STOCK");
       }
 
+      // Товары, остатком которых владеет Bazon, не списываем, а бронируем:
+      // продажу менеджер оформляет в Bazon руками, бронь снимается сменой
+      // статуса заказа (lib/integrations/bazon/holds.ts).
+      const external = await externallyManagedPartIds(tx, orderItems.map((i) => i.partId));
+
       for (const item of orderItems) {
+        if (external.has(item.partId)) {
+          await holdForOrder(tx, {
+            orderId: created.id,
+            partId: item.partId,
+            qty: item.quantity,
+            warehouseId,
+            actorId: actorId(session),
+          });
+          continue;
+        }
         // consumeStock = CONSUMPTION + bin deduction (unplaced-first → oldest
         // bins) so a point-of-sale sale keeps Σbins consistent with on-hand.
         await consumeStock(tx, {
