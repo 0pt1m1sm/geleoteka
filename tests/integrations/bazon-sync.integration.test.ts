@@ -35,6 +35,8 @@ interface FakeProduct {
   mfrnumber: string | null;
   stock: Array<{ storage_id: number; amount: number; reserved: number }>;
   type?: string;
+  condition?: string | null;
+  weight?: string | null;
 }
 
 class FakeBazon {
@@ -71,7 +73,14 @@ class FakeBazon {
           });
         }
         if (path === "/getCategoryChars") {
-          return this.json(200, { chars: [{ field_name: "used", values: [{ value: "1", name: "Новый" }, { value: "2", name: "Б/у" }] }] });
+          return this.json(200, {
+            chars: [
+              { field_name: "used", name: "Состояние товара", value_kind: "values", values: [{ value: "1", name: "Новый" }, { value: "2", name: "Б/у" }] },
+              { field_name: "condition", name: "Состояние", value_kind: "values", values: [{ value: "80", name: "Хорошее" }] },
+              { field_name: "weight", name: "Вес, кг", value_kind: "number", values: [] },
+              { field_name: "comment", name: "Комментарий", value_kind: "text", values: [] },
+            ],
+          });
         }
         if (path === "/getProducts") {
           const minId = Number(url.searchParams.get("min_id") ?? 1);
@@ -89,7 +98,13 @@ class FakeBazon {
               price: p.price,
               by_storages: p.stock.map((s) => ({ ...s, moving_amount: 0, moving_reserved: 0 })),
               pictures_urls: [`https://img.baz-on.ru/${p.id}.jpg`],
-              chars: { comment: "внутреннее", comment_for_advert: `Описание ${p.id}`, condition: null, chars_part: { mfrnumber: p.mfrnumber } },
+              chars: {
+                comment: "внутреннее",
+                comment_for_advert: `Описание ${p.id}`,
+                condition: p.condition ?? null,
+                weight: p.weight ?? null,
+                chars_part: { mfrnumber: p.mfrnumber },
+              },
             })),
           });
         }
@@ -232,6 +247,41 @@ describe.sequential("синхронизация Bazon на живой базе",
     const r = await run();
     expect(r.status === "ok" && r.stats.unchanged).toBe(6);
     expect(await db.stockMovement.count()).toBe(before);
+  });
+
+  it("характеристики: ключи расшифрованы, выбор полей владельца применяется следующим проходом", async () => {
+    put({ id: 2, condition: "80", weight: "2.5" });
+    let r = await run();
+    expect(r.status).toBe("ok");
+    let used = await partOf(2);
+    expect(used?.part.conditionNote).toBe("Хорошее");
+    expect(used?.part.attributes).toEqual([
+      { key: "condition", label: "Состояние", value: "Хорошее" },
+      { key: "weight", label: "Вес, кг", value: "2.5" },
+    ]);
+    expect(JSON.stringify(used?.part)).not.toContain("внутреннее");
+    const conn = await db.integrationConnection.findUnique({ where: { id: connectionId } });
+    expect(conn.settings.fieldDefs.map((f: { key: string }) => f.key)).toContain("comment");
+    expect(conn.settings.seenFields).toEqual(expect.arrayContaining(["comment", "condition", "weight", "mfrnumber"]));
+
+    // Владелец выбрал только комментарий — меняются карточки, без правок в Bazon.
+    await db.integrationConnection.update({
+      where: { id: connectionId },
+      data: { settings: { ...conn.settings, visibleFields: ["comment"] } },
+    });
+    r = await run();
+    expect(r.status === "ok" && r.stats.updated).toBe(6);
+    used = await partOf(2);
+    expect(used?.part.attributes).toEqual([{ key: "comment", label: "Комментарий", value: "внутреннее" }]);
+
+    // Вернуть умолчание и дать проходу сойтись — следующие тесты ждут тишины.
+    await db.integrationConnection.update({
+      where: { id: connectionId },
+      data: { settings: { ...conn.settings, visibleFields: null } },
+    });
+    await run();
+    r = await run();
+    expect(r.status === "ok" && r.stats.unchanged).toBe(6);
   });
 
   it("наш остаток, ушедший от Bazon (списание упаковкой), возвращается к Bazon, хотя в Bazon ничего не менялось", async () => {

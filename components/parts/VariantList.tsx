@@ -82,9 +82,16 @@ export function VariantList({
                       </span>
                     )}
                   </div>
-                  {v.conditionNote && <p className="mt-2 text-sm">{v.conditionNote}</p>}
+                  {/* С подписями: без них короткие значения из учёта («80»,
+                      «Mercedes G») читались как обрывки текста. */}
+                  {v.conditionNote && (
+                    <p className="mt-2 text-sm">
+                      <span className="text-[var(--foreground-muted)]">Состояние: </span>
+                      {v.conditionNote}
+                    </p>
+                  )}
                   {v.originNote && (
-                    <p className="mt-1 text-xs text-[var(--foreground-muted)]">{v.originNote}</p>
+                    <p className="mt-1 text-xs text-[var(--foreground-muted)]">Происхождение: {v.originNote}</p>
                   )}
                   <p className="mt-2 text-xs text-[var(--foreground-muted)]">
                     {qty > 0

@@ -34,8 +34,8 @@ import { nextUsedSku, duplicateNewPartWhere } from "@/lib/part-sku";
 import { oemKey } from "@/lib/part-reference";
 import { BazonError, type BazonTransport, type BazonTokens } from "./client";
 import { BazonSession } from "./session";
+import { parseCharDictionary } from "./fields";
 import {
-  parseConditionNames,
   parseProductsPage,
   parseSettings,
   parseStorages,
@@ -101,7 +101,10 @@ function emptyStats(): SyncStats {
 export function fingerprint(p: PlannedPart): string {
   return createHash("sha1")
     .update(
-      JSON.stringify([p.article, p.condition, p.name, p.description, p.conditionNote, p.originNote, p.price, p.photos, p.stock, p.sellable]),
+      JSON.stringify([
+        p.article, p.condition, p.name, p.description, p.conditionNote, p.originNote, p.price, p.photos, p.stock, p.sellable,
+        p.attributes, p.videoUrl,
+      ]),
     )
     .digest("hex");
 }
@@ -212,7 +215,7 @@ async function applyOne(
       where: { id: link.localId },
       select: {
         id: true, name: true, description: true, condition: true, price: true, article: true, sku: true,
-        photos: true, conditionNote: true, originNote: true, isActive: true,
+        photos: true, conditionNote: true, originNote: true, isActive: true, attributes: true, videoUrl: true,
       },
     })) as Record<string, any> | null;
     if (part) {
@@ -237,6 +240,14 @@ async function applyOne(
       }
       if ((plan.conditionNote ?? null) !== (part.conditionNote ?? null)) data.conditionNote = plan.conditionNote;
       if ((plan.originNote ?? null) !== (part.originNote ?? null)) data.originNote = plan.originNote;
+      if (JSON.stringify(plan.attributes) !== JSON.stringify(part.attributes ?? [])) {
+        data.attributes = plan.attributes;
+        changes.push("характеристики");
+      }
+      if ((plan.videoUrl ?? null) !== (part.videoUrl ?? null)) {
+        data.videoUrl = plan.videoUrl;
+        changes.push(plan.videoUrl ? "видео" : "видео убрано");
+      }
       if (plan.sellable !== part.isActive) {
         data.isActive = plan.sellable;
         changes.push(plan.sellable ? "показан на витрине" : "снят с витрины");
@@ -321,6 +332,8 @@ async function applyOne(
       description: plan.description,
       conditionNote: plan.conditionNote,
       originNote: plan.originNote,
+      attributes: plan.attributes,
+      videoUrl: plan.videoUrl,
       photos: plan.photos,
       isActive: plan.sellable,
       ...(plan.price !== null ? { price: plan.price } : {}),
@@ -465,12 +478,16 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
       stats.issues += 1;
       storageIds = storageIds.filter((id) => known.has(id));
     }
+    // Словарь характеристик: подписи полей и расшифровка ключей справочников.
+    const dictionary = parseCharDictionary(await session.get("/getCategoryChars", { category_id: 1 }));
+    const conditionNames = new Map(dictionary.get("used")?.values ?? []);
+    const fieldDefs = [...dictionary.values()].map((d) => ({ key: d.key, label: d.label }));
     await db.integrationConnection.update({
       where: { id: connectionId },
-      data: { settings: { ...(conn.settings ?? {}), storages } },
+      data: { settings: { ...(conn.settings ?? {}), storages, fieldDefs } },
     });
     const effective: BazonSettings = { ...settings, storageIds };
-    const conditionNames = parseConditionNames(await session.get("/getCategoryChars", { category_id: 1 }));
+    const seenFields = new Set<string>();
 
     const seen = new Set<string>();
     let minId = 1;
@@ -505,7 +522,8 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
       const stockByPart = new Map(stockRows.map((s) => [s.partId, s]));
 
       for (const product of parsed.products) {
-        const planned = planProduct(product, { settings: effective, conditionNames });
+        for (const k of Object.keys(product.fields)) if (seenFields.size < 300) seenFields.add(k);
+        const planned = planProduct(product, { settings: effective, conditionNames, dictionary });
         if (planned.kind === "skip") {
           if (planned.reason === "NOT_A_PART") stats.skippedNotPart += 1;
           else stats.skippedConditionUnset += 1;
@@ -580,9 +598,15 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
 
     const finishedAt = now();
     await db.integrationRun.update({ where: { id: runId }, data: { status: "OK", finishedAt, stats } });
+    // Поля, замеченные в товарах, — для списка в админке. Настройки перечитываем:
+    // за время прохода владелец мог их сохранить, затирать нельзя.
+    const fresh = (await db.integrationConnection.findUnique({ where: { id: connectionId }, select: { settings: true } })) as {
+      settings: Record<string, unknown> | null;
+    } | null;
     await db.integrationConnection.update({
       where: { id: connectionId },
       data: {
+        settings: { ...(fresh?.settings ?? {}), seenFields: [...seenFields].sort() },
         lastSyncFinishedAt: finishedAt,
         lastSuccessAt: finishedAt,
         ...(apply ? {} : { lastShadowSuccessAt: finishedAt }),
