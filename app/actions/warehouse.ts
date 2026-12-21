@@ -1,6 +1,7 @@
 "use server";
 
 // Warehouse stock actions: manual on-hand adjustment + multi-bin placement.
+import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/integrations/bazon/holds";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { actorId, TENANT_KEY, STAGING_LOCATION } from "@/lib/wms-host";
@@ -54,6 +55,10 @@ export async function adjustStock(
   if (!Number.isInteger(newQuantity) || newQuantity < 0) {
     return { error: "Количество должно быть целым неотрицательным числом" };
   }
+
+  // Остатком товара из Bazon владеет Bazon: корректировка у нас была бы
+  // стёрта ближайшей синхронизацией.
+  if (await isExternallyManaged(db, partId)) return { error: EXTERNAL_STOCK_MESSAGE };
 
   const warehouseId = await resolveWarehouseId(wh);
   try {

@@ -157,6 +157,7 @@ describe("filterNavForPermissions", () => {
       settings?.kind === "group" && settings.items.map((item) => item.href),
     ).toEqual([
       "/admin/settings/integrations",
+      "/admin/settings/bazon",
       "/admin/settings/inbound-log",
     ]);
   });

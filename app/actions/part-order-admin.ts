@@ -5,6 +5,7 @@ import { requireRole } from "@/lib/auth";
 import { consumeApprovedEstimateParts } from "@/lib/fulfillment/consume-parts";
 import { isFullyPacked } from "@/lib/warehouse/pack";
 import { actorId } from "@/lib/wms-host";
+import { releaseOrderHolds } from "@/lib/integrations/bazon/holds";
 
 const DISPATCHED = new Set(["SHIPPED", "COMPLETED"]);
 const PART_ORDER_STATUSES: ReadonlyArray<string> = ["PROCESSING", "SHIPPED", "COMPLETED", "CANCELLED"];
@@ -55,6 +56,11 @@ export async function updatePartOrderStatus(
         status: newStatus as "PROCESSING" | "SHIPPED" | "COMPLETED" | "CANCELLED",
       },
     });
+    // Брони заказа на товары Bazon снимаются, когда заказ закрыт: отправлен,
+    // выполнен (продажа уже внесена в Bazon) или отменён. Повтор безопасен.
+    if (prior && (DISPATCHED.has(newStatus) || newStatus === "CANCELLED")) {
+      await releaseOrderHolds(tx, { orderId, actorId: actorId(session) });
+    }
     if (enteringDispatched && !fullyConsumed && prior) {
       await consumeApprovedEstimateParts(tx, {
         dealId: prior.dealId,

@@ -1,5 +1,6 @@
 "use server";
 
+import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/integrations/bazon/holds";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
@@ -323,6 +324,22 @@ export async function updatePart(
   }
   if (quantity < 0) {
     return { error: "Количество не может быть отрицательным" };
+  }
+
+  // Цена, остаток и показ на витрине товара из Bazon принадлежат Bazon:
+  // правка здесь была бы молча стёрта ближайшей синхронизацией. Название,
+  // описание, фото-порядок и SEO-поля остаются нашими.
+  if (await isExternallyManaged(db, partId)) {
+    const current = (await db.part.findUnique({
+      where: { id: partId },
+      select: { price: true, isActive: true, stockItems: { where: { warehouseId: await defaultWarehouseId(db) }, select: { quantity: true } } },
+    })) as { price: number; isActive: boolean; stockItems: Array<{ quantity: number }> } | null;
+    if (
+      current &&
+      (current.price !== price || current.isActive !== isActive || (current.stockItems[0]?.quantity ?? 0) !== quantity)
+    ) {
+      return { error: EXTERNAL_STOCK_MESSAGE };
+    }
   }
 
   // Replace partTrims atomically: drop old links, recreate with new selection.

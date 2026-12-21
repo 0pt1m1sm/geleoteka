@@ -34,6 +34,21 @@ const hasTenantId = (body: string): boolean => /^\s+tenantId\s/m.test(body);
  */
 const tenantInPrimaryKey = (body: string): boolean => /@@id\(\[tenantId[,\]]/.test(body);
 
+/**
+ * Таблицы, заведённые уже мультиарендными: колонка арендатора у них
+ * обязательная с первого дня (NOT NULL, RLS и составные ключи — в их
+ * собственной миграции), фазы expand у них не было и не будет. Список явный:
+ * новая таблица попадает сюда решением, а не по умолчанию.
+ */
+const BORN_MULTI_TENANT = new Set([
+  "TenantCounter",
+  // Интеграции (миграция 20261221120000_bazon_integration).
+  "IntegrationConnection",
+  "ExternalLink",
+  "IntegrationIssue",
+  "IntegrationRun",
+]);
+
 describe("колонка арендатора в схеме", () => {
   const blocks = modelBlocks();
 
@@ -79,7 +94,7 @@ describe("колонка арендатора в схеме", () => {
     // Обязательной она станет, когда все записи будут проставлять её явно.
     // Сделать её NOT NULL сейчас значит уронить прод на первой же записи.
     const required = [...blocks.entries()]
-      .filter(([, body]) => /^\s+tenantId\s+String\s/m.test(body) && !tenantInPrimaryKey(body))
+      .filter(([name, body]) => /^\s+tenantId\s+String\s/m.test(body) && !tenantInPrimaryKey(body) && !BORN_MULTI_TENANT.has(name))
       .map(([name]) => name);
     expect(required, `уже обязательные: ${required.join(", ")}`).toEqual([]);
   });
@@ -109,9 +124,8 @@ describe("миграция колонки арендатора", () => {
   it("трогает таблицу каждой корневой модели — под её настоящим именем", () => {
     // Таблицы, заведённые уже мультиарендными, эта миграция не касается: у них
     // колонка появилась вместе с самой таблицей, в их собственной миграции.
-    const bornMultiTenant = new Set(["TenantCounter"]);
     const missed = Object.entries(MODEL_CLASSIFICATION)
-      .filter(([name, e]) => e.kind === "TENANT" && !bornMultiTenant.has(name))
+      .filter(([name, e]) => e.kind === "TENANT" && !BORN_MULTI_TENANT.has(name))
       .map(([name]) => ({ model: name, table: tableNameOf(name) }))
       .filter(({ table }) => !migration.includes(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "tenantId"`))
       .map(({ model, table }) => `${model} (таблица ${table})`);

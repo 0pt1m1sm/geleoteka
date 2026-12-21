@@ -35,15 +35,25 @@ interface Props {
   part: PartData;
   categories: { id: string; name: string }[];
   models: VehicleModel[];
+  /** Товар из Bazon: цену, остаток и показ на витрине ведут там. */
+  externallyManaged?: boolean;
 }
 
-export function PartEditForm({ part, categories, models }: Props) {
+export function PartEditForm({ part, categories, models, externallyManaged = false }: Props) {
   const boundAction = updatePart.bind(null, part.id);
   const [state, formAction, isPending] = useActionState(boundAction, null);
 
   return (
     <form action={formAction} className="card space-y-4">
       <AdminFormShell error={state?.error}>
+
+      {externallyManaged ? (
+        <p className="text-sm text-[var(--foreground-muted)] border border-[var(--border)] rounded-[var(--radius-sm)] p-3">
+          Товар из Bazon. Цена, остаток, показ на витрине, состояние, фото и заметки о состоянии и происхождении
+          берутся из Bazon — меняйте их там, сайт подтянет за несколько минут. Здесь правятся название, описание,
+          категория и совместимость.
+        </p>
+      ) : null}
 
       <div className="grid grid-cols-2 gap-4">
         <div>
@@ -122,7 +132,7 @@ export function PartEditForm({ part, categories, models }: Props) {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div>
           <label htmlFor="price" className="block text-sm font-medium mb-2">Цена (₽) *</label>
-          <input id="price" name="price" type="number" required defaultValue={part.price} className="input" />
+          <input id="price" name="price" type="number" required defaultValue={part.price} readOnly={externallyManaged} className={externallyManaged ? "input opacity-60" : "input"} />
         </div>
         <div>
           <label htmlFor="compareAtPrice" className="block text-sm font-medium mb-2">Старая цена</label>
@@ -130,7 +140,7 @@ export function PartEditForm({ part, categories, models }: Props) {
         </div>
         <div>
           <label htmlFor="quantity" className="block text-sm font-medium mb-2">Кол-во</label>
-          <input id="quantity" name="quantity" type="number" defaultValue={part.quantity} className="input" />
+          <input id="quantity" name="quantity" type="number" defaultValue={part.quantity} readOnly={externallyManaged} className={externallyManaged ? "input opacity-60" : "input"} />
         </div>
         <div>
           <label htmlFor="weightKg" className="block text-sm font-medium mb-2">Вес (кг)</label>
@@ -168,7 +178,16 @@ export function PartEditForm({ part, categories, models }: Props) {
           {/* Значение чекбокса читается как === "on". Скрытого дублёра не нужно:
             незачёканный чекбокс браузер не шлёт, и сервер получает отсутствие
             поля — это и есть «снято». */}
-          <input type="checkbox" name="isActive" defaultChecked={part.isActive} className="w-4 h-4 accent-[var(--color-accent)]" />
+          {externallyManaged ? (
+            <>
+              {/* Заблокированный чекбокс браузер не шлёт — значение уходит скрытым
+                полем, иначе сервер прочёл бы «снято» как попытку снять с витрины. */}
+              <input type="checkbox" checked={part.isActive} disabled readOnly className="w-4 h-4 accent-[var(--color-accent)]" />
+              {part.isActive ? <input type="hidden" name="isActive" value="on" /> : null}
+            </>
+          ) : (
+            <input type="checkbox" name="isActive" defaultChecked={part.isActive} className="w-4 h-4 accent-[var(--color-accent)]" />
+          )}
           <span className="text-sm">Активна</span>
         </label>
       </div>
