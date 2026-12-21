@@ -26,6 +26,7 @@ export function CustomerSearchCombobox({
 }: Props): React.ReactElement {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<CustomerOption[]>([]);
+  const [error, setError] = useState<string | null>(null);
 
   const trimmed = q.trim();
   const hasQuery = trimmed.length >= 2;
@@ -40,9 +41,15 @@ export function CustomerSearchCombobox({
       .then((data) => {
         if (!controller.signal.aborted) {
           setResults(Array.isArray(data?.results) ? data.results : []);
+          setError(null);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setResults([]);
+          setError("Ошибка поиска. Попробуйте ещё раз.");
+        }
+      });
     return () => controller.abort();
   }, [hasQuery, trimmed]);
 
@@ -54,6 +61,7 @@ export function CustomerSearchCombobox({
         placeholder={placeholder}
         autoFocus
       />
+      {error ? <div className="alert alert-error">{error}</div> : null}
       {hasQuery && results.length > 0 ? (
         <ul className="max-h-64 overflow-y-auto border border-[var(--border)] rounded">
           {results.map((r) => (
@@ -71,7 +79,7 @@ export function CustomerSearchCombobox({
             </li>
           ))}
         </ul>
-      ) : hasQuery ? (
+      ) : hasQuery && !error ? (
         <p className="text-xs text-[var(--foreground-muted)]">Никого не найдено</p>
       ) : null}
     </div>

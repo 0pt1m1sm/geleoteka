@@ -80,10 +80,15 @@ export function WorkPhotosManager({
 
   async function saveCaption(photoId: string): Promise<void> {
     setError(null);
-    const res = await updateRepairOrderPhotoCaption(photoId, captionDraft);
-    if (!res.ok) setError(res.error);
-    setPendingCaptionFor(null);
-    router.refresh();
+    try {
+      const res = await updateRepairOrderPhotoCaption(photoId, captionDraft);
+      if (!res.ok) setError(res.error);
+      router.refresh();
+    } catch {
+      setError("Сеть недоступна");
+    } finally {
+      setPendingCaptionFor(null);
+    }
   }
 
   function startEditCaption(photoId: string, current: string | null): void {
@@ -94,9 +99,13 @@ export function WorkPhotosManager({
   async function handleDelete(photoId: string): Promise<void> {
     if (!(await confirm({ message: "Удалить это фото? Действие необратимо.", danger: true }))) return;
     setError(null);
-    const res = await deleteRepairOrderPhoto(photoId);
-    if (!res.ok) setError(res.error);
-    router.refresh();
+    try {
+      const res = await deleteRepairOrderPhoto(photoId);
+      if (!res.ok) setError(res.error);
+      router.refresh();
+    } catch {
+      setError("Сеть недоступна");
+    }
   }
 
   return (
