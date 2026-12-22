@@ -13,6 +13,7 @@ interface CMSListEditorProps {
   label: string;
   fields: readonly CMSListField[];
   initial: Array<Record<string, string>>;
+  helperText?: string;
 }
 
 function emptyRowFor(fields: readonly CMSListField[]): Record<string, string> {
@@ -48,6 +49,7 @@ export function CMSListEditor({
   label,
   fields,
   initial,
+  helperText,
 }: CMSListEditorProps): React.ReactElement {
   const [rows, setRows] = useState<Array<Record<string, string>>>(
     () => initial.map((r) => ({ ...r })),
@@ -118,6 +120,9 @@ export function CMSListEditor({
           {schemaKey}
         </span>
       </div>
+      {helperText ? (
+        <p className="text-xs text-[var(--foreground-muted)]">{helperText}</p>
+      ) : null}
 
       <div className="flex flex-col gap-3">
         {rows.length === 0 ? (

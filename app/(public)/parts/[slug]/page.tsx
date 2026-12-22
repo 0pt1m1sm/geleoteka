@@ -18,6 +18,7 @@ import { ImageGallery } from "@/components/shared/ImageGallery";
 import { pageSeo } from "@/lib/seo";
 import { buildProductJsonLd } from "@/lib/seo-jsonld";
 import { Breadcrumbs } from "@/components/shared/Breadcrumbs";
+import { BackToCatalog } from "@/components/parts/BackToCatalog";
 
 interface Props {
   params: Promise<{ slug: string }>;
@@ -331,6 +332,7 @@ export default async function PartDetailPage({ params, searchParams }: Props) {
           }),
         }}
       />
+      <BackToCatalog />
       <Breadcrumbs
         items={[
           { name: "Главная", href: "/" },

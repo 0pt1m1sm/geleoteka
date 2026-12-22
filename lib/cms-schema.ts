@@ -55,6 +55,7 @@ interface CMSListDef {
   label: string;
   fields: readonly CMSListField[];
   defaultValue: ReadonlyArray<Record<string, string>>;
+  helperText?: string;
 }
 
 interface CMSImageDef {
@@ -638,6 +639,27 @@ export const CMS_SCHEMA = {
         title: "Залог по договору",
         subtitle: "Возвращается после осмотра автомобиля",
       },
+    ],
+  },
+  // Карточка автомобиля, колонка бронирования. Раньше эти строки были зашиты
+  // в код страницы — владелец не мог ни убрать, ни поправить обещание.
+  "rentals.card.priceNote": {
+    type: "text",
+    group: "rentals",
+    label: "Карточка автомобиля — строка под ценой (пусто — не показывать)",
+    defaultValue: "Скидка 10% при аренде от 7 дней",
+  },
+  "rentals.card.highlights": {
+    type: "list",
+    group: "rentals",
+    label: "Карточка автомобиля — пункты под кнопкой бронирования",
+    helperText:
+      "Пустой список — блок не показывается. {адрес} подставляет адрес из раздела «Контакты»; пока адрес пуст, такой пункт скрыт.",
+    fields: [{ key: "text", label: "Текст", type: "text" }],
+    defaultValue: [
+      { text: "Страховка КАСКО включена" },
+      { text: "Поддержка 24/7" },
+      { text: "Выдача — {адрес}" },
     ],
   },
   "rentals.requirements.items": {

@@ -6,7 +6,8 @@ import { notFound } from "next/navigation";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { getSession } from "@/lib/auth";
 import { formatPrice } from "@/lib/utils";
-import { getCMS, getCMSList } from "@/lib/cms";
+import { getCMS, getCMSList, getCMSText } from "@/lib/cms";
+import { resolveCardHighlights } from "@/lib/rentals/card-highlights";
 import { buildRentalJsonLd } from "@/lib/seo-jsonld";
 import { RentalBookingForm } from "@/components/rentals/RentalBookingForm";
 import { Breadcrumbs } from "@/components/shared/Breadcrumbs";
@@ -63,7 +64,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function RentalCarPage({ params }: Props) {
   // Через шов изоляции: условие по арендатору добавляется само.
   const db = await tenantDb();
-  // Адрес выдачи из CMS. Пустой — блок не рисуем (см. ниже).
+  // Адрес выдачи из CMS: подставляется в пункт с {адрес} (см. ниже).
   const pickupAddress = await getCMS("contacts.address", "");
   const { id } = await params;
   const car = await getRentalVehicleById(id);
@@ -72,10 +73,13 @@ export default async function RentalCarPage({ params }: Props) {
 
   const c = car as Record<string, unknown>;
   const photos = (c.photos as string[]) || [];
-  const [terms, requirements] = await Promise.all([
+  const [terms, requirements, priceNote, rawHighlights] = await Promise.all([
     getCMSList("rentals.terms.items"),
     getCMSList("rentals.requirements.items"),
+    getCMSText("rentals.card.priceNote"),
+    getCMSList("rentals.card.highlights"),
   ]);
+  const highlights = resolveCardHighlights(rawHighlights, pickupAddress);
   const features = (c.features as string[]) || [];
 
   // Active bookings ending today or later — those occupy future dates.
@@ -301,9 +305,9 @@ export default async function RentalCarPage({ params }: Props) {
                 </span>
                 <span className="text-sm text-[var(--foreground-muted)]">/ сутки</span>
               </div>
-              <p className="text-xs text-[var(--foreground-muted)] mt-1">
-                Скидка 10% при аренде от 7 дней
-              </p>
+              {priceNote.trim() ? (
+                <p className="text-xs text-[var(--foreground-muted)] mt-1">{priceNote}</p>
+              ) : null}
             </div>
 
             {/* Availability */}
@@ -320,67 +324,49 @@ export default async function RentalCarPage({ params }: Props) {
               prefill={prefill}
             />
 
-            {/* Trust signals */}
-            <div className="mt-6 pt-6 border-t border-[var(--border)] space-y-3">
-              <div className="flex items-center gap-3 text-xs text-[var(--foreground-muted)]">
-                <svg
-                  className="w-4 h-4 text-[var(--color-accent)] shrink-0"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-                  />
-                </svg>
-                Страховка КАСКО включена
-              </div>
-              <div className="flex items-center gap-3 text-xs text-[var(--foreground-muted)]">
-                <svg
-                  className="w-4 h-4 text-[var(--color-accent)] shrink-0"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
-                </svg>
-                Поддержка 24/7
-              </div>
-              {/* Пустой адрес не рисуем: подпись «Выдача —» без значения
-                  читается как поломка, а во время переезда поле может быть
-                  пустым. */}
-              {pickupAddress && (
-                <div className="flex items-center gap-3 text-xs text-[var(--foreground-muted)]">
-                  <svg
-                    className="w-4 h-4 text-[var(--color-accent)] shrink-0"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
+            {/* Пункты под кнопкой — из CMS (Аренда → карточка автомобиля).
+                Пустой список — блока нет совсем, вместе с разделителем. */}
+            {highlights.length > 0 ? (
+              <ul className="mt-6 pt-6 border-t border-[var(--border)] space-y-3">
+                {highlights.map((h, i) => (
+                  <li
+                    key={`${h.text}-${i}`}
+                    className="flex items-center gap-3 text-xs text-[var(--foreground-muted)]"
                   >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-                    />
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
-                    />
-                  </svg>
-                  Выдача — {pickupAddress}
-                </div>
-              )}
-            </div>
+                    <svg
+                      className="w-4 h-4 text-[var(--color-accent)] shrink-0"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                      aria-hidden
+                    >
+                      {h.isAddress ? (
+                        <>
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
+                          />
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
+                          />
+                        </>
+                      ) : (
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
+                        />
+                      )}
+                    </svg>
+                    {h.text}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         </div>
       </div>
