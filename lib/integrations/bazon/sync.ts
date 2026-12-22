@@ -35,6 +35,7 @@ import { oemKey } from "@/lib/part-reference";
 import { BazonError, type BazonTransport, type BazonTokens } from "./client";
 import { BazonSession } from "./session";
 import { parseCharDictionary } from "./fields";
+import { applyDonorFitments, type FitmentStats } from "@/lib/parts/donor-fitment-sync";
 import {
   parseProductsPage,
   parseSettings,
@@ -74,6 +75,8 @@ export interface SyncStats {
   missing: number;
   issues: number;
   sellable: number;
+  /** Совместимость по донору (только рабочий режим). */
+  fitment?: FitmentStats;
   sample: Array<{ externalId: string; name: string; action: string; changes: string[] }>;
 }
 
@@ -595,6 +598,18 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
     // Только после ПОЛНОГО прохода: на оборванном мы сняли бы с витрины всё,
     // что не успели прочитать.
     await handleMissing(db, { connectionId, runId, now: now(), apply, seen }, stats);
+
+    // Совместимость по донору: донор → справочник кузовов → фильтр по машине.
+    // Сбой здесь не должен ронять проход — цены и остатки уже применены.
+    if (apply) {
+      try {
+        stats.fitment = await applyDonorFitments(db);
+      } catch (err) {
+        const code = err instanceof Error ? err.name : "Error";
+        await upsertIssue(db, connectionId, "FITMENT_FAILED", "", `Не удалось пересчитать совместимость по донору (${code})`, now());
+        stats.issues += 1;
+      }
+    }
 
     const finishedAt = now();
     await db.integrationRun.update({ where: { id: runId }, data: { status: "OK", finishedAt, stats } });

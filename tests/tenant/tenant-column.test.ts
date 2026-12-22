@@ -49,6 +49,8 @@ const BORN_MULTI_TENANT = new Set([
   "IntegrationRun",
   // Конфигурация карточки товара (миграция 20261222090000_product_card_config).
   "ProductCardConfig",
+  // Правила доноров → справочник кузовов (миграция 20261222120000_donor_vehicle_rules).
+  "DonorVehicleRule",
 ]);
 
 describe("колонка арендатора в схеме", () => {

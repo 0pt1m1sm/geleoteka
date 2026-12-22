@@ -23,6 +23,8 @@ interface PartData {
   isActive: boolean;
   categoryId: string;
   trimIds: string[];
+  /** Поколения, выведенные из донора б/у детали (только для показа). */
+  donorFitment: string[];
   photos: string[];
   /** Официальное название по каталогу производителя (из справочника номенклатуры). */
   officialName: string | null;
@@ -51,7 +53,11 @@ export function PartEditForm({ part, categories, models, externallyManaged = fal
         <p className="text-sm text-[var(--foreground-muted)] border border-[var(--border)] rounded-[var(--radius-sm)] p-3">
           Товар из Bazon. Цена, остаток, показ на витрине, состояние, фото, характеристики и заметки о состоянии и
           происхождении берутся из Bazon — меняйте их там, сайт подтянет за несколько минут. Какие характеристики
-          показывать, выбирается в Настройки → Bazon. Здесь правятся название, описание, категория и совместимость.
+          показывать, выбирается в{" "}
+          <Link href="/admin/settings/product-card" className="underline hover:text-[var(--foreground)]">
+            Настройки → Карточка товара
+          </Link>
+          . Здесь правятся название, описание, категория и совместимость.
         </p>
       ) : null}
 
@@ -161,7 +167,21 @@ export function PartEditForm({ part, categories, models, externallyManaged = fal
 
       <div>
         <label className="block text-sm font-medium mb-2">Совместимые варианты</label>
-        <PartTrimPicker name="trimIds" initial={part.trimIds} models={models} />
+        {part.donorFitment.length > 0 ? (
+          <p className="text-xs text-[var(--foreground-muted)] mb-2">
+            По донору: {part.donorFitment.join(", ")} — подбирается автоматически, правило меняется в{" "}
+            <Link href="/admin/settings/donor-vehicles" className="underline hover:text-[var(--foreground)]">
+              «Настройки → Доноры и кузова»
+            </Link>
+            . Здесь можно добавить совместимость вручную.
+          </p>
+        ) : null}
+        <PartTrimPicker
+          name="trimIds"
+          initial={part.trimIds}
+          models={models}
+          hasOtherFitment={part.donorFitment.length > 0}
+        />
       </div>
 
       <div>

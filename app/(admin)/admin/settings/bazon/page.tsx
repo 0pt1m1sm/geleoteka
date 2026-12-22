@@ -39,6 +39,7 @@ const ISSUE_LABEL: Record<string, string> = {
   MASS_DISAPPEARANCE: "Массовое исчезновение",
   STORAGE_MISSING: "Склад не найден",
   PHOTO_HOST: "Фото с чужого хоста",
+  FITMENT_FAILED: "Не пересчиталась совместимость по донору",
 };
 
 function errorText(code: string | null): string | null {
