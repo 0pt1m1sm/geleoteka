@@ -12,6 +12,7 @@ import { AddToCartButton } from "@/components/parts/AddToCartButton";
 import { PartRequestForm } from "@/components/parts/PartRequestForm";
 import { ImageGallery } from "@/components/shared/ImageGallery";
 import { Breadcrumbs } from "@/components/shared/Breadcrumbs";
+import { BackToCatalog } from "@/components/parts/BackToCatalog";
 import { formatPrice } from "@/lib/utils";
 import { PartAttributeRows } from "@/components/parts/PartAttributes";
 import { coversConditionNote, coversOriginNote, readPartAttributes, readVideoUrl } from "@/lib/parts/attributes";
@@ -198,6 +199,7 @@ export default async function PartByOemPage({ params, searchParams }: Props) {
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+      <BackToCatalog />
       <Breadcrumbs
         items={[
           { name: "Главная", href: "/" },

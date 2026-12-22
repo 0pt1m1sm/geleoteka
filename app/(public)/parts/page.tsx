@@ -10,6 +10,7 @@ import { MyCarPicker } from "@/components/parts/MyCarPicker";
 import { MyCarStrip } from "@/components/parts/MyCarStrip";
 import { PartsFilterSidebar, PartsFilterChips } from "@/components/parts/PartsFilterSidebar";
 import { PartsSearchBox } from "@/components/parts/PartsSearchBox";
+import { CatalogReturnTracker } from "@/components/parts/CatalogReturnTracker";
 import { Pagination } from "@/components/ui";
 import { pageSeo } from "@/lib/seo";
 import { getCMSText } from "@/lib/cms";
@@ -179,6 +180,7 @@ export default async function PartsPage({ searchParams }: Props) {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
+      <CatalogReturnTracker />
       <div className="text-center mb-8">
         <h1 className="text-display text-4xl font-bold mb-2">{partsTitle}</h1>
         <p className="text-[var(--foreground-muted)]">{partsSubtitle}</p>

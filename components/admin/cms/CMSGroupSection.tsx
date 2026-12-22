@@ -115,6 +115,7 @@ function SectionFields({ keys, values }: SectionFieldsProps): React.ReactElement
               label={def.label}
               fields={def.fields}
               initial={readList(values, key)}
+              helperText={"helperText" in def ? def.helperText : undefined}
             />
           );
         })}
