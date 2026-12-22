@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { replaceManualTrims } from "@/lib/parts/part-trims";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { duplicateNewPartWhere, newPartSku } from "@/lib/part-sku";
@@ -201,13 +202,8 @@ export async function POST(request: Request): Promise<NextResponse> {
             update: { quantity },
             create: { partId: existing.id, quantity, tenantKey: TENANT_KEY, warehouseId: await defaultWarehouseId(tx) },
           });
-          await tx.partTrim.deleteMany({ where: { partId: existing.id } });
-          if (trimIds.length > 0) {
-            await tx.partTrim.createMany({
-              data: trimIds.map((trimId) => ({ partId: existing.id, trimId })),
-              skipDuplicates: true,
-            });
-          }
+          // Только ручные связи: совместимость по донору пересчитывается сама.
+          await replaceManualTrims(tx, existing.id, trimIds);
         });
         updated++;
       } else {

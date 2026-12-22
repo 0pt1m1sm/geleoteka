@@ -159,6 +159,7 @@ describe("filterNavForPermissions", () => {
       "/admin/settings/integrations",
       "/admin/settings/bazon",
       "/admin/settings/product-card",
+      "/admin/settings/donor-vehicles",
       "/admin/settings/inbound-log",
     ]);
   });

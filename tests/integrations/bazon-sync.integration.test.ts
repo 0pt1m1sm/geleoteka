@@ -207,6 +207,8 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(r.stats.created).toBe(5);
     expect(r.stats.adopted).toBe(1);
     expect(await db.externalLink.count()).toBe(0);
+    // Совместимость по донору в тестовом режиме тоже не пересчитывается.
+    expect(r.stats.fitment).toBeUndefined();
     expect(await db.part.count()).toBe(partsBefore);
     expect(await db.stockMovement.count()).toBe(movementsBefore);
     const conn = await db.integrationConnection.findUnique({ where: { id: connectionId } });
@@ -223,6 +225,8 @@ describe.sequential("синхронизация Bazon на живой базе",
     if (r.status !== "ok") return;
     expect(r.stats.created).toBe(5);
     expect(r.stats.adopted).toBe(1);
+    // После прохода пересчитана совместимость по донору (доноров у этих товаров нет).
+    expect(r.stats.fitment).toMatchObject({ parts: 6, withDonor: 0, linked: 0 });
 
     const used = await partOf(2);
     expect(used?.part).toMatchObject({ condition: "USED", price: 1002, isActive: true, description: "Описание 2" });

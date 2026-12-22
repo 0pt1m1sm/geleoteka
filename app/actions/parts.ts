@@ -1,5 +1,6 @@
 "use server";
 
+import { replaceManualTrims } from "@/lib/parts/part-trims";
 import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/integrations/bazon/holds";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
@@ -329,7 +330,8 @@ export async function updatePart(
   // Цена, остаток и показ на витрине товара из Bazon принадлежат Bazon:
   // правка здесь была бы молча стёрта ближайшей синхронизацией. Название,
   // описание, фото-порядок и SEO-поля остаются нашими.
-  if (await isExternallyManaged(db, partId)) {
+  const externallyManaged = await isExternallyManaged(db, partId);
+  if (externallyManaged) {
     const current = (await db.part.findUnique({
       where: { id: partId },
       select: { price: true, isActive: true, stockItems: { where: { warehouseId: await defaultWarehouseId(db) }, select: { quantity: true } } },
@@ -372,7 +374,11 @@ export async function updatePart(
         typeof conditionNoteRaw === "string"
           ? conditionNoteRaw.trim()
           : (current.conditionNote ?? "не указано");
-      const err = validateUsedPartFields(current.condition, photoUrls, noteForCheck);
+      // Товар из Bazon: фото и заметки о состоянии приходят оттуда (у нас их
+      // не правят), и правило «у б/у есть фото и описание» — забота учёта в
+      // Bazon. Иначе б/у из Bazon без фото нельзя было сохранить вовсе — даже
+      // чтобы поправить название или совместимость. Длины проверяем всегда.
+      const err = externallyManaged ? null : validateUsedPartFields(current.condition, photoUrls, noteForCheck);
       if (err) throw new PartValidationError(err);
       if (noteForCheck.length > CONDITION_NOTE_MAX) {
         throw new PartValidationError(
@@ -440,13 +446,8 @@ export async function updatePart(
     await syncSoldOutUsedPart(tx as unknown as SoldOutClient, partId);
     // Assign/clear barcode + gtin on the StockItem (per-field uniqueness).
     await assignCodes(tx, partId, barcode, gtin);
-    await tx.partTrim.deleteMany({ where: { partId } });
-    if (trimIds.length > 0) {
-      await tx.partTrim.createMany({
-        data: trimIds.map((trimId) => ({ partId, trimId })),
-        skipDuplicates: true,
-      });
-    }
+    // Только ручные связи: совместимость по донору пересчитывается сама.
+    await replaceManualTrims(tx, partId, trimIds);
     if (removed.length > 0) {
       await deleteOrphanImages(removed, tx);
     }

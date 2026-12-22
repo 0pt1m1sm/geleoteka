@@ -243,7 +243,8 @@ export type IssueKind =
   | "WRITE_FAILED"
   | "MASS_DISAPPEARANCE"
   | "STORAGE_MISSING"
-  | "PHOTO_HOST";
+  | "PHOTO_HOST"
+  | "FITMENT_FAILED";
 
 export interface PlannedPart {
   externalId: string;

@@ -7,6 +7,7 @@ import { getActiveModelsWithTrims } from "@/lib/vehicle-catalog";
 import { PartEditForm } from "@/components/admin/PartEditForm";
 import { StockHistory } from "@/components/admin/StockHistory";
 import { isExternallyManaged } from "@/lib/integrations/bazon/holds";
+import { DONOR_SOURCE } from "@/lib/parts/part-trims";
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -22,7 +23,13 @@ export default async function EditPartPage({ params }: Props) {
     db.part.findUnique({
       where: { id },
       include: {
-        partTrims: { select: { trimId: true } },
+        partTrims: {
+          select: {
+            trimId: true,
+            source: true,
+            trim: { select: { generation: { select: { code: true, model: { select: { name: true } } } } } },
+          },
+        },
         stockItems: { select: { quantity: true, barcode: true, gtin: true } },
         reference: { select: { name: true } },
       },
@@ -35,7 +42,18 @@ export default async function EditPartPage({ params }: Props) {
   if (!part) notFound();
 
   const p = part as Record<string, unknown>;
-  const partTrims = (p.partTrims as Array<{ trimId: string }>) ?? [];
+  const partTrims =
+    (p.partTrims as Array<{
+      trimId: string;
+      source: string;
+      trim: { generation: { code: string; model: { name: string } } };
+    }>) ?? [];
+  // В выборе — только ручные связи; связи по донору пересчитываются сами и
+  // показаны отдельной строкой (lib/parts/part-trims.ts).
+  const manualTrims = partTrims.filter((pt) => pt.source !== DONOR_SOURCE);
+  const donorFitment = partTrims
+    .filter((pt) => pt.source === DONOR_SOURCE)
+    .map((pt) => `${pt.trim.generation.model.name} ${pt.trim.generation.code}`);
   const serialized = {
     id: p.id as string,
     article: p.article as string,
@@ -50,7 +68,8 @@ export default async function EditPartPage({ params }: Props) {
     isOEM: p.isOEM as boolean,
     isActive: p.isActive as boolean,
     categoryId: (p.categoryId as string) ?? "",
-    trimIds: partTrims.map((pt) => pt.trimId),
+    trimIds: manualTrims.map((pt) => pt.trimId),
+    donorFitment,
     photos: ((p.photos as string[]) ?? []),
     condition: (p.condition as "NEW" | "USED" | "REFURBISHED") ?? "NEW",
     conditionNote: (p.conditionNote as string | null) ?? "",

@@ -2107,6 +2107,7 @@ model VehicleModel {
   updatedAt      DateTime            @updatedAt
   manufacturer   Manufacturer        @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
   generations    VehicleGeneration[]
+  donorRules     DonorVehicleRule[]
 
   @@index([manufacturerId, sortOrder])
   @@index([isActive])
@@ -2132,6 +2133,7 @@ model VehicleGeneration {
   model     VehicleModel  @relation(fields: [modelId], references: [id], onDelete: Cascade)
   trims     VehicleTrim[]
   partReferenceFitments PartReferenceFitment[]
+  donorRules DonorVehicleRule[]
 
   @@unique([modelId, code])
   @@index([modelId, sortOrder])
@@ -2180,6 +2182,10 @@ model PartTrim {
   tenantId String?
   partId String
   trimId String
+  /// MANUAL — совместимость задал человек (карточка товара, импорт);
+  /// DONOR — выведена из донора б/у детали (lib/integrations/bazon/fitment.ts).
+  /// Пересчёт по донору трогает только свои строки DONOR, ручные — никогда.
+  source String @default("MANUAL")
 
   part Part        @relation(fields: [partId], references: [id], onDelete: Cascade)
   trim VehicleTrim @relation(fields: [trimId], references: [id], onDelete: Cascade)
@@ -3129,4 +3135,29 @@ model ProductCardConfig {
   fields          Json     @default("[]")
   updatedAt       DateTime @updatedAt
   updatedByUserId String?
+}
+
+/// Ручное правило «донор → наш справочник кузовов» для группы доноров
+/// «марка|модель|кузов» (lib/parts/donor-fitment.ts). Нет строки — действует
+/// автоматический подбор. generationId — конкретное поколение; только modelId —
+/// поколение по году каждого донора; оба пусты — «не связывать».
+model DonorVehicleRule {
+  tenantId        String
+  id              String   @id @default(cuid())
+  /// Нормализованный ключ группы (donorKey).
+  donorKey        String
+  /// Как группа выглядит в источнике — для админки.
+  mark            String
+  model           String
+  body            String
+  modelId         String?
+  generationId    String?
+  updatedAt       DateTime @updatedAt
+  updatedByUserId String?
+
+  vehicleModel VehicleModel?      @relation(fields: [modelId], references: [id], onDelete: Cascade)
+  generation   VehicleGeneration? @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, donorKey])
+  @@index([tenantId])
 }
