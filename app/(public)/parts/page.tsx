@@ -8,6 +8,7 @@ import { formatPrice } from "@/lib/utils";
 import { getActiveModelsWithTrims } from "@/lib/vehicle-catalog";
 import { MyCarPicker } from "@/components/parts/MyCarPicker";
 import { MyCarStrip } from "@/components/parts/MyCarStrip";
+import { buildCarFilter } from "@/lib/parts/car-filter";
 import { PartsFilterSidebar, PartsFilterChips } from "@/components/parts/PartsFilterSidebar";
 import { PartsSearchBox } from "@/components/parts/PartsSearchBox";
 import { CatalogReturnTracker } from "@/components/parts/CatalogReturnTracker";
@@ -57,7 +58,6 @@ export default async function PartsPage({ searchParams }: Props) {
   const generation = params.generation || "";
   const trimParam = params.trim || "";
   const showAll = params.showAll === "1";
-  const hasCarFilter = Boolean(model && generation && !showAll);
   const requestedPage = Math.max(1, parseInt(params.page ?? "1", 10) || 1);
 
   const [categories, models, partsTitle, partsSubtitle] = await Promise.all([
@@ -80,29 +80,15 @@ export default async function PartsPage({ searchParams }: Props) {
     ];
   }
 
-  if (hasCarFilter) {
-    // Resolve the picked generation by walking the in-memory catalog (already cached
-    // for this request) — saves a roundtrip and keeps the filter shape compact.
-    const pickedModel = models.find((m) => m.name === model);
-    const pickedGeneration = pickedModel?.generations.find((g) => g.code === generation);
-    if (pickedGeneration) {
-      const defaultTrimId = pickedGeneration.defaultTrimId;
-      const specificTrim = trimParam
-        ? pickedGeneration.trims?.find((t) => t.id === trimParam)
-        : undefined;
-      if (specificTrim && defaultTrimId) {
-        // Specific trim picked: match parts tagged with this trim OR the
-        // generation's default trim (which represents "fits all variants").
-        where.partTrims = {
-          some: { trimId: { in: [specificTrim.id, defaultTrimId] } },
-        };
-      } else {
-        // Generation-level filter ("Не уверен" or unknown trim id): include any
-        // PartTrim whose trim belongs to this generation.
-        where.partTrims = { some: { trim: { generationId: pickedGeneration.id } } };
-      }
-    }
-  }
+  // Фильтр по машине: поколение/комплектация или вся модель («Показать все
+  // запчасти для C-Class»). Каталог уже загружен для подборщика.
+  const carFilter = buildCarFilter(
+    { model, generation, trim: trimParam, showAll },
+    models,
+  );
+  const carScope = carFilter.scope;
+  const hasCarFilter = carScope.kind !== "none";
+  if (carFilter.partTrims) where.partTrims = carFilter.partTrims;
 
   if (categorySlug) {
     // Already loaded above for the sidebar — resolve from memory instead of a
@@ -186,8 +172,8 @@ export default async function PartsPage({ searchParams }: Props) {
         <p className="text-[var(--foreground-muted)]">{partsSubtitle}</p>
       </div>
 
-      <MyCarStrip models={models} />
-      {!hasCarFilter && !showAll ? <MyCarPicker models={models} /> : null}
+      <MyCarStrip models={models} scope={carScope} />
+      {!hasCarFilter ? <MyCarPicker models={models} /> : null}
 
       {/* Mobile-first stack: filter button + main content stack vertically below lg.
           Above lg the sidebar sits to the left of main. */}
@@ -203,7 +189,7 @@ export default async function PartsPage({ searchParams }: Props) {
               Найдено: {totalCount}
               {totalPages > 1 ? ` · стр. ${currentPage} из ${totalPages}` : null}
             </span>
-            {showAll && (
+            {showAll && !hasCarFilter && (
               <span className="badge badge-silver text-xs">Показаны все запчасти</span>
             )}
           </div>
@@ -211,9 +197,11 @@ export default async function PartsPage({ searchParams }: Props) {
           {totalCount === 0 ? (
             <div className="card text-center py-12">
               <p className="text-[var(--foreground-muted)] mb-4">
-                {hasCarFilter
-                  ? "Под ваш автомобиль нет деталей в этой категории."
-                  : "Ничего не найдено"}
+                {carScope.kind === "model"
+                  ? "Для этой модели пока нет подходящих деталей."
+                  : hasCarFilter
+                    ? "Под ваш автомобиль нет деталей в этой категории."
+                    : "Ничего не найдено"}
               </p>
               {hasCarFilter && (
                 <div className="flex flex-col sm:flex-row gap-3 justify-center">
