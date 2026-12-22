@@ -9,6 +9,7 @@ import { getActiveModelsWithTrims } from "@/lib/vehicle-catalog";
 import { MyCarPicker } from "@/components/parts/MyCarPicker";
 import { MyCarStrip } from "@/components/parts/MyCarStrip";
 import { buildCarFilter } from "@/lib/parts/car-filter";
+import { CATALOG_ORDER_BY } from "@/lib/parts/catalog-order";
 import { PartsFilterSidebar, PartsFilterChips } from "@/components/parts/PartsFilterSidebar";
 import { PartsSearchBox } from "@/components/parts/PartsSearchBox";
 import { CatalogReturnTracker } from "@/components/parts/CatalogReturnTracker";
@@ -136,7 +137,7 @@ export default async function PartsPage({ searchParams }: Props) {
       category: { select: { name: true, slug: true } },
       stockItems: { select: { quantity: true } },
     },
-    orderBy: { name: "asc" },
+    orderBy: [...CATALOG_ORDER_BY],
     take: PAGE_SIZE,
     skip,
   });
