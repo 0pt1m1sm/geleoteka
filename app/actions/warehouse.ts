@@ -1,7 +1,7 @@
 "use server";
 
 // Warehouse stock actions: manual on-hand adjustment + multi-bin placement.
-import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/integrations/bazon/holds";
+import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/fulfillment/external-stock";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { actorId, TENANT_KEY, STAGING_LOCATION } from "@/lib/wms-host";
@@ -315,6 +315,7 @@ export async function blindReceive(
   const session = await requireRole(["ADMIN", "MANAGER", "WAREHOUSE_WORKER"]);
   if (!Number.isInteger(qty) || qty <= 0) return { error: "Количество должно быть положительным" };
   if (!idempotencyKey) return { error: "Отсутствует ключ операции" };
+  if (await isExternallyManaged(db, partId)) return { error: EXTERNAL_STOCK_MESSAGE };
   const warehouseId = await resolveWarehouseId(wh);
   try {
     const r = await db.$transaction((tx) =>

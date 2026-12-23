@@ -1,7 +1,7 @@
 "use server";
 
 import { replaceManualTrims } from "@/lib/parts/part-trims";
-import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/integrations/bazon/holds";
+import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/fulfillment/external-stock";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";

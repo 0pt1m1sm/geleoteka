@@ -18,8 +18,11 @@ export function StatusChanger({
 
   async function handleChange(e: React.ChangeEvent<HTMLSelectElement>) {
     try {
-      await updateRepairOrderStatus(repairOrderId, e.target.value);
+      const { writeOffInBazon } = await updateRepairOrderStatus(repairOrderId, e.target.value);
       toast.success("Статус обновлён");
+      if (writeOffInBazon.length) {
+        toast.info(`Спишите в Bazon: ${writeOffInBazon.join(", ")}. До этого деталь на сайте не продаётся.`, { duration: 15000 });
+      }
     } catch {
       toast.error("Не удалось обновить статус");
     }

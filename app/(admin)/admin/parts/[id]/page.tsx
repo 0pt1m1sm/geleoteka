@@ -6,7 +6,7 @@ import { tenantDb } from "@/lib/tenant/scoped-db";
 import { getActiveModelsWithTrims } from "@/lib/vehicle-catalog";
 import { PartEditForm } from "@/components/admin/PartEditForm";
 import { StockHistory } from "@/components/admin/StockHistory";
-import { isExternallyManaged } from "@/lib/integrations/bazon/holds";
+import { isExternallyManaged } from "@/lib/fulfillment/external-stock";
 import { DONOR_SOURCE } from "@/lib/parts/part-trims";
 
 interface Props {

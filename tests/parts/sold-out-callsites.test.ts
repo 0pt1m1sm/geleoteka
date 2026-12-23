@@ -25,6 +25,7 @@ const MUST_SYNC = [
   "app/actions/parts.ts", // правка карточки и заведение товара
   "app/actions/stocktake.ts", // проводка инвентаризации
   "lib/fulfillment/consume-parts.ts", // ремонт-ордер и отгрузка заказа
+  "lib/fulfillment/external-stock.ts", // переход со склада Bazon на наш
   "lib/warehouse/adjust.ts", // складская корректировка
   "lib/warehouse/receive.ts", // сторно приёмки
   "lib/warehouse/scan-consume.ts", // списание по скану

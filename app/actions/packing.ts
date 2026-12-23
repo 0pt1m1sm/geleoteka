@@ -16,6 +16,7 @@ import {
   resolvePartIdByCode,
   scanSourceFor,
 } from "@/lib/parts/resolve-part-code";
+import { dispatchOrderStock } from "@/lib/fulfillment/dispatch-order";
 import {
   openPackLinesForOrder,
   packedLinesForOrder,
@@ -237,14 +238,14 @@ const NOT_PACKED = "NOT_PACKED";
 /**
  * Confirm shipment: advance PROCESSING → SHIPPED once every required line is
  * packed. The full-packed gate is re-checked INSIDE the transaction (TOCTOU-safe)
- * before writing the status. No consume here — the gate guarantees all lines are
- * already consumed (retail at sale, CRM at pack), so the dispatch backstop would
- * be a no-op. Notifies the customer like updatePartOrderStatus.
+ * before writing the status. Our own lines are already consumed by then (retail
+ * at sale, CRM at pack); dispatchOrderStock only hands over the lines whose stock
+ * an external system owns — those are never scanned here. Notifies the customer like updatePartOrderStatus.
  */
 export async function shipPackedOrder(orderId: string): Promise<{ error: string | null }> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
-  await requireRole(PACK_ROLES);
+  const session = await requireRole(PACK_ROLES);
 
   // Cheap pre-check for a friendly message in the common "still open" case.
   if (!(await isFullyPacked(db, orderId))) {
@@ -256,9 +257,10 @@ export async function shipPackedOrder(orderId: string): Promise<{ error: string 
       if (!(await isFullyPacked(tx, orderId))) throw new Error(NOT_PACKED);
       const cur = (await tx.partShipment.findUnique({
         where: { id: orderId },
-        select: { status: true },
-      })) as { status: string } | null;
+        select: { status: true, dealId: true },
+      })) as { status: string; dealId: string } | null;
       if (!cur || cur.status !== "PROCESSING") throw new Error(NOT_PACKED);
+      await dispatchOrderStock(tx, { orderId, dealId: cur.dealId, actorId: actorId(session) });
       await tx.partShipment.update({ where: { id: orderId }, data: { status: "SHIPPED" } });
     });
   } catch (e) {

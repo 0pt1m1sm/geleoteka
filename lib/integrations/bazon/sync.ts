@@ -18,8 +18,10 @@
  *    у нас их не правили (сравнение с последним применённым значением).
  *
  * Остаток: `StockItem.quantity` товара Bazon = Σ свободного остатка
- * (amount − reserved) на выбранных складах Bazon. Наш `reserved` — только
- * брони заказов сайта (lib/integrations/bazon/holds.ts), их проход не трогает.
+ * (amount − reserved) на выбранных складах Bazon. Наш `reserved` — брони
+ * заказов сайта и смет плюс отданное, но ещё не списанное в Bazon
+ * (lib/fulfillment/external-stock.ts). Когда остаток в Bazon уменьшается,
+ * проход гасит именно «ждёт списания»; брони он не трогает.
  * Изменение остатка идёт через журнал склада (ADJUSTMENT, источник BazonSync),
  * а не прямой записью — история движения и отчёты остаются целыми.
  */
@@ -35,6 +37,7 @@ import { oemKey } from "@/lib/part-reference";
 import { BazonError, type BazonTransport, type BazonTokens } from "./client";
 import { BazonSession } from "./session";
 import { parseCharDictionary } from "./fields";
+import { settleWriteOffs } from "@/lib/fulfillment/external-stock";
 import { applyDonorFitments, type FitmentStats } from "@/lib/parts/donor-fitment-sync";
 import {
   parseProductsPage,
@@ -163,6 +166,21 @@ function partSlug(article: string, name: string, externalId: string): string {
   return `${slugify(`${article}-${name}`).slice(0, 64)}-bz${externalId}`.replace(/-+/g, "-").replace(/^-/, "");
 }
 
+/** Рабочий режим выключили, пока шёл проход. */
+class SyncStopped extends Error {}
+
+/**
+ * Каждая запись прохода подтверждает, что рабочий режим ещё включён, и держит
+ * это до конца своей транзакции. Без проверки проход, начатый до отключения,
+ * ещё минуты переписывал бы остатки, которыми уже распоряжается наш склад.
+ */
+async function assertStillApplying(tx: Db, connectionId: string): Promise<void> {
+  const rows = (await tx.$queryRaw`
+    SELECT mode::text AS mode FROM "IntegrationConnection" WHERE id = ${connectionId} FOR SHARE
+  `) as Array<{ mode: string }>;
+  if (rows[0]?.mode !== "READ_APPLY") throw new SyncStopped();
+}
+
 /** Привести остаток товара к цели через журнал склада. Возвращает дельту или null, если пропущено. */
 async function convergeStock(
   tx: Db,
@@ -189,6 +207,7 @@ async function convergeStock(
     note: "Синхронизация с Bazon",
     tenantKey: TENANT_KEY,
   });
+  if (delta < 0) await settleWriteOffs(tx, { partId: ctx.partId, warehouseId, decrease: -delta, quantity: ctx.target });
   return { delta };
 }
 
@@ -272,6 +291,7 @@ async function applyOne(
       let stockDelta = 0;
       let blocked = false;
       await db.$transaction(async (tx: Db) => {
+        await assertStillApplying(tx, ctx.connectionId);
         if (Object.keys(data).length) await tx.part.update({ where: { id: part.id }, data });
         const r = await convergeStock(tx, { partId: part.id, target: plan.stock, runId: ctx.runId, externalId: plan.externalId, connectionId: ctx.connectionId, now: ctx.now });
         if ("blocked" in r) blocked = true;
@@ -327,6 +347,7 @@ async function applyOne(
   let stockDelta = 0;
   let blocked = false;
   await db.$transaction(async (tx: Db) => {
+    await assertStillApplying(tx, ctx.connectionId);
     let partId: string;
     const common = {
       article: plan.article,
@@ -420,6 +441,7 @@ async function handleMissing(
   if (!ctx.apply) return;
   for (const l of gone) {
     await db.$transaction(async (tx: Db) => {
+      await assertStillApplying(tx, ctx.connectionId);
       await tx.part.updateMany({ where: { id: l.localId }, data: { isActive: false } });
       await convergeStock(tx, { partId: l.localId, target: 0, runId: ctx.runId, externalId: l.externalId, connectionId: ctx.connectionId, now: ctx.now });
       // Отпечаток сбрасываем (при возвращении товар применится целиком), а
@@ -577,6 +599,7 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
             stats.sample.push({ externalId, name: plan.name.slice(0, 80), action: outcome.action, changes: outcome.changes.slice(0, 6) });
           }
         } catch (err) {
+          if (err instanceof SyncStopped) throw err;
           const code = isUniqueViolation(err) ? "UNIQUE" : err instanceof Error ? err.name : "Error";
           await upsertIssue(db, connectionId, "WRITE_FAILED", externalId, `Не удалось применить товар (${code})`, now());
           stats.issues += 1;
@@ -635,6 +658,11 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
     console.info("bazon.sync.ok", { mode: conn.mode, pages: stats.pages, parts: stats.parts, changed: stats.created + stats.adopted + stats.updated, issues: stats.issues });
     return { status: "ok", runId, stats };
   } catch (err) {
+    if (err instanceof SyncStopped) {
+      // Не сбой: проход остановил человек. Уже применённое остаётся.
+      if (runId) await db.integrationRun.update({ where: { id: runId }, data: { status: "STOPPED", finishedAt: now(), stats } }).catch(() => {});
+      return { status: "skipped", reason: "OFF" };
+    }
     const errorCode = err instanceof BazonError ? err.publicCode : err instanceof Error ? `INTERNAL:${err.name}` : "INTERNAL";
     const failures = (conn.consecutiveFailures ?? 0) + 1;
     const finishedAt = now();

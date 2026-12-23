@@ -2,10 +2,9 @@
 
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { requireRole } from "@/lib/auth";
-import { consumeApprovedEstimateParts } from "@/lib/fulfillment/consume-parts";
-import { isFullyPacked } from "@/lib/warehouse/pack";
+import { dispatchOrderStock } from "@/lib/fulfillment/dispatch-order";
+import { releaseOrderHolds } from "@/lib/fulfillment/external-stock";
 import { actorId } from "@/lib/wms-host";
-import { releaseOrderHolds } from "@/lib/integrations/bazon/holds";
 
 const DISPATCHED = new Set(["SHIPPED", "COMPLETED"]);
 const PART_ORDER_STATUSES: ReadonlyArray<string> = ["PROCESSING", "SHIPPED", "COMPLETED", "CANCELLED"];
@@ -37,38 +36,21 @@ export async function updatePartOrderStatus(
     !DISPATCHED.has(prior.status) &&
     prior.status !== "CANCELLED";
 
-  // Skip re-consuming on dispatch ONLY when the order is FULLY fulfilled already
-  // — retail sales consume at create time (source orderId:partId), and Phase 4b
-  // packing consumes each picked CRM line (source orderId:estimateLineId). A
-  // coarse "any CONSUMPTION movement exists" guard would wrongly skip the dispatch
-  // top-up for a PARTIALLY-packed CRM order, leaving its remaining lines
-  // un-consumed while marking it shipped. isFullyPacked is line-precise (unified:
-  // retail by partId, CRM by estimate-line id), so a partially-packed order still
-  // tops up its remaining APPROVED-estimate lines here. Each already-consumed line
-  // is an idempotent per-line no-op (consumeStock → recordMovement's
-  // (tenant, source, reason) unique index), which is the real correctness backstop.
-  const fullyConsumed = enteringDispatched && (await isFullyPacked(db, orderId));
-
   await db.$transaction(async (tx) => {
+    // До смены статуса: полнота упаковки считается только для заказа в работе.
+    // Каждая строка расходуется один раз, повтор безопасен.
+    if (enteringDispatched && prior) {
+      await dispatchOrderStock(tx, { orderId, dealId: prior.dealId, actorId: actorId(session) });
+    }
+    if (prior && newStatus === "CANCELLED") {
+      await releaseOrderHolds(tx, { orderId, actorId: actorId(session) });
+    }
     await tx.partShipment.update({
       where: { id: orderId },
       data: {
         status: newStatus as "PROCESSING" | "SHIPPED" | "COMPLETED" | "CANCELLED",
       },
     });
-    // Брони заказа на товары Bazon снимаются, когда заказ закрыт: отправлен,
-    // выполнен (продажа уже внесена в Bazon) или отменён. Повтор безопасен.
-    if (prior && (DISPATCHED.has(newStatus) || newStatus === "CANCELLED")) {
-      await releaseOrderHolds(tx, { orderId, actorId: actorId(session) });
-    }
-    if (enteringDispatched && !fullyConsumed && prior) {
-      await consumeApprovedEstimateParts(tx, {
-        dealId: prior.dealId,
-        sourceType: "PartShipment",
-        sourceId: orderId,
-        actorId: actorId(session),
-      });
-    }
   });
 
   // Notify customer if order has an associated user
