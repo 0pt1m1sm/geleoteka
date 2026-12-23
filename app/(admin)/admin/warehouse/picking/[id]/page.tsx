@@ -5,7 +5,9 @@ import { getSession } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { getOpenPickLines, getPickedLines } from "@/app/actions/picking";
 import { listWarehouses, resolveWarehouseId } from "@/app/actions/warehouses";
+import { externalPickLines } from "@/lib/warehouse/pick";
 import { PageHeader } from "@/components/ui";
+import { ExternalLinesNote } from "@/components/admin/ExternalLinesNote";
 import { PickBox } from "@/components/admin/PickBox";
 import { WarehouseSwitcher } from "@/components/admin/WarehouseSwitcher";
 
@@ -34,7 +36,7 @@ export default async function PickingOrderPage({ params, searchParams }: Props) 
 
   const warehouses = await listWarehouses();
   const warehouseId = await resolveWarehouseId(sp.wh, warehouses);
-  const [lines, pickedLines] = await Promise.all([getOpenPickLines(id, warehouseId), getPickedLines(id)]);
+  const [lines, pickedLines, external] = await Promise.all([getOpenPickLines(id, warehouseId), getPickedLines(id), externalPickLines(db, id)]);
 
   return (
     <div className="space-y-8">
@@ -46,6 +48,7 @@ export default async function PickingOrderPage({ params, searchParams }: Props) 
         backLabel="Выдача"
         actions={<WarehouseSwitcher warehouses={warehouses} current={warehouseId} />}
       />
+      <ExternalLinesNote lines={external} />
       <PickBox repairOrderId={id} lines={lines} pickedLines={pickedLines} warehouseId={warehouseId} />
     </div>
   );

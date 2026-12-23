@@ -1,7 +1,7 @@
 import { recordMovement, placeStock, removeFromBin, WmsError, type DbClientPort } from "@/lib/wms/public";
 import { syncSoldOutUsedPart, type SoldOutClient } from "../parts/sold-out";
 import { TENANT_KEY, defaultWarehouseId } from "@/lib/wms-host";
-import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/integrations/bazon/holds";
+import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/fulfillment/external-stock";
 
 export type SupplierOrderStatus =
   | "DRAFT"
@@ -215,6 +215,7 @@ export async function applyUndoReceive(
 
   if (!line || line.orderId !== orderId) return { error: "Позиция не найдена" };
   if (line.type !== "PART" || !line.partId) return { error: "Можно сторнировать только запчасти" };
+  if (await isExternallyManaged(client, line.partId)) return { error: EXTERNAL_STOCK_MESSAGE };
   if (qty > expectedReceived) return { error: "Нельзя сторнировать больше, чем принято" };
 
   const order = (await client.supplierOrder.findUnique({

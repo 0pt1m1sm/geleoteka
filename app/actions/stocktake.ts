@@ -4,6 +4,7 @@
 // the manager review→post gate. Thin wrappers over lib/wms/public/stocktake;
 // counting is WAREHOUSE_WORKER-allowed, posting is ADMIN/MANAGER only.
 import { requireRole } from "@/lib/auth";
+import { externallyManagedPartIds, lockStockOwner } from "@/lib/fulfillment/external-stock";
 import { syncSoldOutUsedPart, type SoldOutClient } from "@/lib/parts/sold-out";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { actorId, TENANT_KEY, defaultWarehouseId } from "@/lib/wms-host";
@@ -229,6 +230,12 @@ export async function finalizeSessionAction(sessionId: string): Promise<{ error:
   }
 }
 
+class ExternalStockCounted extends Error {
+  constructor(public readonly names: string[]) {
+    super("EXTERNAL_STOCK_COUNTED");
+  }
+}
+
 /** REVIEW → POSTED (ADMIN/MANAGER). Returns a structured block on each guard. */
 export async function postCountSessionAction(sessionId: string): Promise<{
   error: string | null;
@@ -256,8 +263,27 @@ export async function postCountSessionAction(sessionId: string): Promise<{
         // а нам нужны id товаров, чьи остатки изменились.
         const counted = (await tx.stockCountLine.findMany({
           where: { sessionId, itemId: { not: null } },
-          select: { itemId: true },
-        })) as Array<{ itemId: string | null }>;
+          select: { itemId: true, systemQty: true, countedQty: true },
+        })) as Array<{ itemId: string | null; systemQty: number; countedQty: number | null }>;
+
+        // Расхождение по товару с внешним остатком проводить бессмысленно:
+        // ближайшая синхронизация его сотрёт. Править нужно там.
+        await lockStockOwner(tx);
+        // Считаем по товару целиком: перекладка между ячейками остаток не меняет.
+        const net = new Map<string, number>();
+        for (const c of counted) {
+          if (!c.itemId || c.countedQty === null) continue;
+          net.set(c.itemId, (net.get(c.itemId) ?? 0) + c.countedQty - c.systemQty);
+        }
+        const external = await externallyManagedPartIds(tx, [...net].filter(([, d]) => d !== 0).map(([id]) => id));
+        if (external.size) {
+          const parts = (await tx.part.findMany({
+            where: { id: { in: [...external] } },
+            select: { name: true },
+            take: 5,
+          })) as Array<{ name: string }>;
+          throw new ExternalStockCounted(parts.map((p) => p.name));
+        }
 
         // postCountSession, получив tx, свою транзакцию не открывает.
         await postCountSession(tx, { sessionId, actorId: actorId(session), tenantKey: TENANT_KEY });
@@ -274,6 +300,9 @@ export async function postCountSessionAction(sessionId: string): Promise<{
     );
     return { error: null };
   } catch (e) {
+    if (e instanceof ExternalStockCounted) {
+      return { error: `Есть расхождения по товарам из Bazon — их остаток исправляют в Bazon: ${e.names.join(", ")}` };
+    }
     if (e instanceof WmsError) {
       const msg = wmsErrorMessage(e) ?? "Не удалось провести пересчёт";
       if (e.code === "COUNT_DRIFT") return { error: msg, drift: e.details?.drift ?? [] };

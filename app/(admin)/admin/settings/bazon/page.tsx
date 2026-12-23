@@ -12,6 +12,7 @@ import type { SyncStats } from "@/lib/integrations/bazon/sync";
 import { resolveBazonIssue } from "@/app/actions/bazon";
 import { formatDateTime } from "@/lib/i18n/format";
 import { tenantLocale } from "@/lib/i18n/server";
+import { ExternalWriteOffs } from "@/components/admin/ExternalWriteOffs";
 import {
   BazonCredentialsForm,
   BazonDisconnectButton,
@@ -92,7 +93,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
       <PageHeader
         eyebrow="Настройки · Интеграции"
         title="Bazon"
-        description="Каталог, цены и остатки запчастей берутся из Bazon. Сайт в Bazon ничего не пишет: заказы с сайта менеджер оформляет в Bazon сам."
+        description="Каталог, цены и остатки запчастей берутся из Bazon. Сайт в Bazon ничего не пишет: продажи с сайта и детали из заказ-нарядов менеджер списывает в Bazon сам."
         backHref="/admin/settings/integrations"
         backLabel="Интеграции"
       />
@@ -130,6 +131,8 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
           ) : null}
         </CardContent>
       </Card>
+
+      <ExternalWriteOffs canConfirm={["ADMIN", "MANAGER"].includes(session.permissionRole)} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <Card>
@@ -179,20 +182,20 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
 
         <Card>
           <CardHeader>
-            <CardTitle>Заказы с сайта</CardTitle>
+            <CardTitle>Продажи и заказ-наряды</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
             <p>
-              Заказ на товар из Bazon не списывает остаток, а <b>бронирует</b> его на сайте — чтобы ту же деталь не купили второй раз.
+              Склад этих товаров — Bazon. Сайт у себя их не списывает, а <b>держит бронь</b>, чтобы деталь не купили второй раз:
             </p>
-            <p>Порядок для менеджера:</p>
             <ol className="list-decimal pl-5 space-y-1">
-              <li>оформить продажу в Bazon;</li>
-              <li>перевести заказ на сайте в «Отправлен» или «Выполнен» — бронь снимется.</li>
+              <li>заказ на сайте или строка сметы бронирует деталь;</li>
+              <li>заказ отправлен или наряд закрыт — деталь попадает в список «Нужно списать в Bazon»;</li>
+              <li>вы проводите продажу в Bazon — сайт видит новый остаток и убирает деталь из списка.</li>
             </ol>
             <p className="text-[var(--foreground-muted)]">
-              Отмена заказа на сайте тоже снимает бронь. Цену, остаток и показ на витрине товаров из Bazon меняют в Bazon — на сайте эти поля
-              заблокированы.
+              Продажу в Bazon можно провести и до закрытия наряда. Отмена заказа снимает бронь. Цену, остаток и показ на витрине меняют в
+              Bazon — на сайте эти поля заблокированы.
             </p>
           </CardContent>
         </Card>
@@ -256,7 +259,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
             <ul className="text-xs text-[var(--foreground-muted)] space-y-1">
               {runs.map((r) => (
                 <li key={r.id}>
-                  {fmt(r.startedAt)} · {r.mode === "SHADOW" ? "тест" : "рабочий"} · {r.status === "OK" ? "успешно" : r.status === "RUNNING" ? "идёт" : `сбой ${r.errorCode ?? ""}`}
+                  {fmt(r.startedAt)} · {r.mode === "SHADOW" ? "тест" : "рабочий"} · {r.status === "OK" ? "успешно" : r.status === "RUNNING" ? "идёт" : r.status === "STOPPED" ? "остановлен сменой режима" : `сбой ${r.errorCode ?? ""}`}
                 </li>
               ))}
             </ul>
@@ -312,7 +315,10 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
           <CardHeader>
             <CardTitle>Отключение</CardTitle>
             <CardDescription>
-              Отзывает токены и стирает логин и пароль. Товары, связи и история остаются; витрина замирает на последнем состоянии.
+              Отзывает токены и стирает логин и пароль. Товары, остатки и история остаются, а вести их дальше будет склад сайта: цены,
+              приёмка и списание снова доступны. Отданные детали, которые не успели списать в Bazon, спишутся у нас. Перед отключением
+              закройте наряды и заказы, продажа по которым уже внесена в Bazon, — иначе деталь спишется дважды. Фото товаров хранятся на
+              серверах Bazon: если закрыть аккаунт, они пропадут с сайта.
             </CardDescription>
           </CardHeader>
           <CardContent>

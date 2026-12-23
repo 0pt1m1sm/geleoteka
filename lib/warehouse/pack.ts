@@ -15,6 +15,8 @@ import {
   applyScanConsume,
   consumedLineKeys,
   consumedLinesRecap,
+  describeExternalLines,
+  splitByStockOwner,
   type DoneConsumeLine,
   type OpenConsumeLine,
   type RequiredConsumeLine,
@@ -91,6 +93,17 @@ async function requiredLines(
     .filter((l) => l.requiredQty > 0);
 }
 
+/** Строки, которые собирают на НАШЕМ складе; null — тот же запрет по статусу. */
+async function ownRequiredLines(client: DbClientPort, orderId: string): Promise<RequiredConsumeLine[] | null> {
+  const lines = await requiredLines(client, orderId);
+  return lines && (await splitByStockOwner(client, lines)).own;
+}
+
+/** Строки заказа в работе, чей остаток ведёт внешняя система. */
+export async function externalPackLines(client: DbClientPort, orderId: string): Promise<DoneConsumeLine[]> {
+  return describeExternalLines(client, await requiredLines(client, orderId));
+}
+
 /** Lines on this order that have NOT yet been consumed (packed), with the part
  *  identity, required qty, and current bins to pick from. */
 export async function openPackLinesForOrder(
@@ -103,7 +116,7 @@ export async function openPackLinesForOrder(
     client,
     "PartShipment",
     orderId,
-    await requiredLines(client, orderId),
+    await ownRequiredLines(client, orderId),
     warehouseId,
   );
 }
@@ -154,7 +167,7 @@ export async function applyPackLine(
     client,
     "PartShipment",
     input.orderId,
-    await requiredLines(client, input.orderId),
+    await ownRequiredLines(client, input.orderId),
     warehouseId,
   );
   return applyScanConsume(client, {
@@ -174,7 +187,7 @@ export async function applyPackLine(
  *  ship gate (and the dispatch-skip decision in updatePartOrderStatus). An order
  *  with no required lines counts as fully packed (nothing to fulfil). */
 export async function isFullyPacked(client: DbClientPort, orderId: string): Promise<boolean> {
-  const lines = await requiredLines(client, orderId);
+  const lines = await ownRequiredLines(client, orderId);
   if (!lines) return false;
   const consumed = await consumedLineKeys(client, "PartShipment", orderId);
   return lines.every((l) => consumed.has(l.lineKey));
@@ -186,7 +199,7 @@ export async function packProgress(
   client: DbClientPort,
   orderId: string,
 ): Promise<{ packed: number; required: number }> {
-  const lines = await requiredLines(client, orderId);
+  const lines = await ownRequiredLines(client, orderId);
   if (!lines) return { packed: 0, required: 0 };
   const consumed = await consumedLineKeys(client, "PartShipment", orderId);
   const packed = lines.filter((l) => consumed.has(l.lineKey)).length;

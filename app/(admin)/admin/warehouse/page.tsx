@@ -4,6 +4,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
 import { PageHeader } from "@/components/ui";
+import { ExternalWriteOffs } from "@/components/admin/ExternalWriteOffs";
 import { WarehouseOverview } from "@/components/admin/WarehouseOverview";
 import { WarehouseScanBox } from "@/components/admin/WarehouseScanBox";
 import { WarehouseMovementsFeed } from "@/components/admin/WarehouseMovementsFeed";
@@ -58,6 +59,8 @@ export default async function WarehousePage({ searchParams }: Props) {
           Отчёты →
         </Link>
       </div>
+
+      <ExternalWriteOffs canConfirm={canManageLocations} />
 
       {/* Workflow cheat sheet — docs/warehouse/storekeeper-workflow.md, in-app */}
       <details className="card">

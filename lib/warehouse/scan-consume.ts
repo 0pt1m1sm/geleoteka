@@ -8,6 +8,7 @@
 import { binsForItem, consumeStock, type DbClientPort, type BinPlacement } from "@/lib/wms/public";
 import { syncSoldOutUsedPart, type SoldOutClient } from "@/lib/parts/sold-out";
 import { TENANT_KEY } from "@/lib/wms-host";
+import { externallyManagedPartIds } from "@/lib/fulfillment/external-stock";
 
 /** A required order line reduced to what the consume mechanic needs: a stable key
  *  (RO estimate-line id or PartShipment line key), the part, and the full qty. */
@@ -51,6 +52,39 @@ export async function consumedLineKeys(
   })) as Array<{ sourceId: string | null }>;
   const prefixLen = `${orderId}:`.length;
   return new Set(consumed.map((m) => (m.sourceId ?? "").slice(prefixLen)));
+}
+
+/**
+ * Делит строки документа на наши и те, чей остаток ведёт внешняя система.
+ * Чужие по скану не выдаются: ячейки у них во внешней системе, а списание у
+ * нас стёрла бы синхронизация. Их проводит отгрузка заказа / закрытие наряда.
+ */
+export async function splitByStockOwner(
+  client: DbClientPort,
+  required: RequiredConsumeLine[],
+): Promise<{ own: RequiredConsumeLine[]; external: RequiredConsumeLine[] }> {
+  const ids = await externallyManagedPartIds(client, required.map((l) => l.partId));
+  return { own: required.filter((l) => !ids.has(l.partId)), external: required.filter((l) => ids.has(l.partId)) };
+}
+
+/** Чужие строки с названиями — показать кладовщику, что взять не со склада сайта. */
+export async function describeExternalLines(
+  client: DbClientPort,
+  required: RequiredConsumeLine[] | null,
+): Promise<DoneConsumeLine[]> {
+  const { external } = await splitByStockOwner(client, required ?? []);
+  if (!external.length) return [];
+  const parts = (await client.part.findMany({
+    where: { id: { in: external.map((l) => l.partId) } },
+    select: { id: true, name: true, article: true },
+  })) as Array<{ id: string; name: string; article: string }>;
+  const byId = new Map(parts.map((p) => [p.id, p]));
+  return external.map((l) => ({
+    lineKey: l.lineKey,
+    name: byId.get(l.partId)?.name ?? "—",
+    article: byId.get(l.partId)?.article ?? "",
+    requiredQty: l.requiredQty,
+  }));
 }
 
 /** Filter `required` to the not-yet-consumed lines and enrich each with the part

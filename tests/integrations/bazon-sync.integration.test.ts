@@ -44,6 +44,8 @@ class FakeBazon {
   logins = 0;
   loginStatus = 200;
   requests: string[] = [];
+  /** Вмешаться, пока проход читает каталог. */
+  onProducts: (() => Promise<void>) | null = null;
 
   json(status: number, body: unknown): Response {
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -83,6 +85,7 @@ class FakeBazon {
           });
         }
         if (path === "/getProducts") {
+          await this.onProducts?.();
           const minId = Number(url.searchParams.get("min_id") ?? 1);
           const limit = Number(url.searchParams.get("limit") ?? 500);
           const rows = [...this.products.values()].filter((p) => p.id >= minId).sort((a, b) => a.id - b.id);
@@ -123,7 +126,9 @@ const key = randomBytes(32);
 const fake = new FakeBazon();
 
 let sync: typeof import("@/lib/integrations/bazon/sync");
-let holds: typeof import("@/lib/integrations/bazon/holds");
+let holds: typeof import("@/lib/fulfillment/external-stock");
+let consume: typeof import("@/lib/fulfillment/consume-parts");
+let reservations: typeof import("@/lib/fulfillment/reservations");
 
 function put(p: Partial<FakeProduct> & { id: number }): void {
   fake.products.set(p.id, {
@@ -164,7 +169,9 @@ describe.sequential("синхронизация Bazon на живой базе",
     tenantId = ((await client.tenant.findFirst()) as { id: string }).id;
     db = withTenant(client, tenantId);
     sync = await import("@/lib/integrations/bazon/sync");
-    holds = await import("@/lib/integrations/bazon/holds");
+    holds = await import("@/lib/fulfillment/external-stock");
+    consume = await import("@/lib/fulfillment/consume-parts");
+    reservations = await import("@/lib/fulfillment/reservations");
     const { sealCredentials } = await import("@/lib/integrations/bazon/session");
 
     const conn = await db.integrationConnection.create({
@@ -328,11 +335,215 @@ describe.sequential("синхронизация Bazon на живой базе",
     // учёта (1 − 1 = 0 доступно) — в безопасную сторону.
     expect((await partOf(5))?.stock).toMatchObject({ quantity: 1, reserved: 1 });
 
-    const released = await client.$transaction((tx) => holds.releaseOrderHolds(withTenantTx(tx), { orderId: "order-1" }));
-    expect(released).toBe(1);
-    const again = await client.$transaction((tx) => holds.releaseOrderHolds(withTenantTx(tx), { orderId: "order-1" }));
-    expect(again).toBe(0);
+    // Отправка: бронь → «ждёт списания». Остатка на позицию хватает, поэтому
+    // сами мы не решаем, та ли это продажа, — подтверждает человек.
+    const dispatch = () => client.$transaction((tx) => holds.dispatchOrderHolds(withTenantTx(tx), { orderId: "order-1" }));
+    await dispatch();
+    await dispatch();
+    expect((await partOf(5))?.stock).toMatchObject({ quantity: 1, reserved: 1 });
+    const [pending, ...rest] = await holds.listPendingWriteOffs(db);
+    expect(rest).toEqual([]);
+    const confirm = () => client.$transaction((tx) => holds.confirmWriteOff(withTenantTx(tx), { sourceId: pending.sourceId }));
+    expect(await confirm()).toBe(true);
+    expect(await confirm()).toBe(false);
     expect((await partOf(5))?.stock).toMatchObject({ quantity: 1, reserved: 0 });
+  });
+
+  // ── Расход деталей, чей остаток ведёт Bazon ────────────────────────────────
+
+  let seq = 0;
+  /** Сделка с согласованной сметой и нарядом (или заказом) на одну деталь. */
+  async function makeDocument(partId: string, qty = 1) {
+    seq += 1;
+    const user = await db.user.create({ data: { email: `bz-${seq}@test.local`, phone: `+7900000${String(1000 + seq)}`, name: `Клиент ${seq}` } });
+    const deal = await db.deal.create({ data: { customerUserId: user.id, channel: "PARTS_WHOLESALE" } });
+    const est = await db.estimate.create({
+      data: {
+        dealId: deal.id,
+        stage: "APPROVED",
+        approvedAt: new Date(),
+        estimateLines: { create: [{ type: "PART", description: "деталь", qty, partId, sortOrder: 0 }] },
+      },
+      include: { estimateLines: true },
+    });
+    await db.$transaction((tx: unknown) => reservations.reservePartLinesForEstimate(tx as never, est.id));
+    const ro = await db.repairOrder.create({ data: { userId: user.id, dealId: deal.id, dateTime: new Date() } });
+    return { dealId: deal.id as string, roId: ro.id as string, estimateId: est.id as string, userId: user.id as string };
+  }
+  const closeRo = (d: { dealId: string; roId: string }) =>
+    db.$transaction((tx: unknown) =>
+      consume.consumeApprovedEstimateParts(tx as never, { dealId: d.dealId, sourceType: "RepairOrder", sourceId: d.roId }),
+    );
+  const stockOf = async (id: number) => {
+    const p = await partOf(id);
+    return { quantity: p!.stock!.quantity, reserved: p!.stock!.reserved, isActive: p!.part.isActive as boolean };
+  };
+  const usedPart = async (id: number, amount = 1) => {
+    put({ id, used: amount === 1 ? "2" : "1", stock: [{ storage_id: 1, amount, reserved: 0 }] });
+    await run();
+    return (await partOf(id))!.part.id as string;
+  };
+  const sellInBazon = (id: number, amount: number) => put({ id, stock: [{ storage_id: 1, amount, reserved: 0 }] });
+  const pendingFor = async (partId: string) => (await holds.listPendingWriteOffs(db)).filter((p) => p.partId === partId);
+
+  it("наряд закрыли раньше, чем списали в Bazon: деталь не возвращается в продажу", async () => {
+    const partId = await usedPart(20);
+    const doc = await makeDocument(partId);
+    expect(await closeRo(doc)).toEqual([{ partId, qty: 1 }]);
+    expect(await stockOf(20)).toEqual({ quantity: 1, reserved: 1, isActive: true });
+    await run(); // Bazon ещё не знает — доступно по-прежнему 0
+    expect(await stockOf(20)).toMatchObject({ quantity: 1, reserved: 1 });
+    expect(await pendingFor(partId)).toMatchObject([{ qty: 1, href: `/admin/repair-orders/${doc.roId}` }]);
+
+    // Повторное закрытие ничего не добавляет.
+    expect(await closeRo(doc)).toEqual([]);
+    expect(await stockOf(20)).toMatchObject({ quantity: 1, reserved: 1 });
+    // Удаление сделки снимает брони сметы, но не ожидание: деталь уже в машине.
+    await db.$transaction((tx: unknown) => reservations.releasePartLinesForEstimate(tx as never, doc.estimateId));
+    expect(await stockOf(20)).toMatchObject({ quantity: 1, reserved: 1 });
+
+    sellInBazon(20, 0);
+    await run();
+    expect(await stockOf(20)).toEqual({ quantity: 0, reserved: 0, isActive: false });
+    expect(await pendingFor(partId)).toEqual([]);
+  });
+
+  it("сначала списали в Bazon, потом закрыли наряд: закрывается без ошибки", async () => {
+    const partId = await usedPart(21);
+    const doc = await makeDocument(partId);
+    sellInBazon(21, 0);
+    await run();
+    expect(await stockOf(21)).toMatchObject({ quantity: 0, reserved: 1 });
+    await closeRo(doc);
+    expect(await stockOf(21)).toEqual({ quantity: 0, reserved: 0, isActive: false });
+    expect(await pendingFor(partId)).toEqual([]);
+  });
+
+  it("две штуки, списанные в Bazon двумя продажами, не оставляют вечного ожидания", async () => {
+    const partId = await usedPart(22, 2);
+    await closeRo(await makeDocument(partId, 2));
+    sellInBazon(22, 1);
+    await run();
+    sellInBazon(22, 0);
+    await run();
+    expect(await stockOf(22)).toMatchObject({ quantity: 0, reserved: 0 });
+    expect(await pendingFor(partId)).toEqual([]);
+  });
+
+  it("продажа в Bazon гасит ожидание, но не бронь другого клиента", async () => {
+    const partId = await usedPart(23, 3);
+    await makeDocument(partId); // чужая живая бронь
+    await closeRo(await makeDocument(partId));
+    expect(await stockOf(23)).toMatchObject({ quantity: 3, reserved: 2 });
+    sellInBazon(23, 2);
+    await run();
+    expect(await stockOf(23)).toMatchObject({ quantity: 2, reserved: 1 });
+  });
+
+  it("отгрузка заказа с деталью из Bazon не требует скана; отмена снимает ожидание", async () => {
+    const partId = await usedPart(24);
+    const doc = await makeDocument(partId);
+    const order = await db.partShipment.create({
+      data: { userId: doc.userId, dealId: doc.dealId, status: "PROCESSING", total: 0, contactName: "к", contactPhone: "+70000000000", contactEmail: "a@test.local" },
+    });
+    const pack = await import("@/lib/warehouse/pack");
+    const { dispatchOrderStock } = await import("@/lib/fulfillment/dispatch-order");
+    expect(await pack.openPackLinesForOrder(db, order.id)).toEqual([]);
+    expect(await pack.isFullyPacked(db, order.id)).toBe(true);
+    expect(await pack.externalPackLines(db, order.id)).toMatchObject([{ requiredQty: 1 }]);
+    await db.$transaction((tx: unknown) => dispatchOrderStock(tx as never, { orderId: order.id, dealId: doc.dealId }));
+    expect(await stockOf(24)).toMatchObject({ quantity: 1, reserved: 1 });
+    expect(await pendingFor(partId)).toHaveLength(1);
+    await db.$transaction((tx: unknown) => holds.releaseOrderHolds(tx, { orderId: order.id }));
+    expect(await stockOf(24)).toMatchObject({ quantity: 1, reserved: 0 });
+  });
+
+  it("пауза: остаток по-прежнему ведёт Bazon", async () => {
+    const partId = (await partOf(24))!.part.id;
+    const { changeBazonMode } = await import("@/lib/integrations/bazon/mode");
+    expect((await changeBazonMode(db, { connectionId, to: "PAUSED" })).takeover).toBeNull();
+    expect(await holds.isExternallyManaged(db, partId)).toBe(true);
+    expect((await changeBazonMode(db, { connectionId, to: "READ_APPLY" })).takeover).toBeNull();
+  });
+
+  it("отказ от Bazon: склад платформы работает с этими товарами как со своими", async () => {
+    const { changeBazonMode } = await import("@/lib/integrations/bazon/mode");
+    const { applyAdjustment } = await import("@/lib/warehouse/adjust");
+    const warehouseId = (await db.warehouse.findFirst({ where: { isDefault: true } })).id;
+
+    const given = await usedPart(25); // отдана, в Bazon не списана
+    await closeRo(await makeDocument(given));
+    const open = await usedPart(26); // наряд ещё открыт
+    const openDoc = await makeDocument(open);
+    const ordered = await usedPart(27); // заказ сайта ещё не отправлен
+    await db.$transaction((tx: unknown) => holds.holdForOrder(tx, { orderId: "order-27", partId: ordered, qty: 1, warehouseId }));
+
+    const change = await changeBazonMode(db, { connectionId, to: "OFF" });
+    expect(change).toMatchObject({ from: "READ_APPLY", to: "OFF", takeover: { consumed: 1, released: 0 } });
+    expect(await holds.isExternallyManaged(db, given)).toBe(false);
+    expect((await partOf(25))?.link.status).toBe("ACTIVE"); // связь цела — возврат не заведёт дублей
+    expect(await run()).toEqual({ status: "skipped", reason: "OFF" });
+
+    // Отданная списана у нас и снята с витрины; незакрытые по-прежнему забронированы.
+    expect(await stockOf(25)).toEqual({ quantity: 0, reserved: 0, isActive: false });
+    expect(await stockOf(26)).toEqual({ quantity: 1, reserved: 1, isActive: true });
+    expect(await stockOf(27)).toEqual({ quantity: 1, reserved: 1, isActive: true });
+
+    // Дальше — обычный расход нашего склада.
+    expect(await closeRo(openDoc)).toEqual([]);
+    expect(await stockOf(26)).toEqual({ quantity: 0, reserved: 0, isActive: false });
+    for (let i = 0; i < 2; i++) await db.$transaction((tx: unknown) => holds.dispatchOrderHolds(tx, { orderId: "order-27" }));
+    expect(await stockOf(27)).toEqual({ quantity: 0, reserved: 0, isActive: false });
+    expect(await holds.listPendingWriteOffs(db)).toEqual([]);
+
+    // Корректировка и новая приёмка доступны; журнал сходится со счётчиком.
+    await db.$transaction((tx: unknown) => applyAdjustment(tx as never, given, 5, undefined));
+    expect(await stockOf(25)).toMatchObject({ quantity: 5, reserved: 0 });
+    for (const id of [25, 26, 27]) {
+      const partId = (await partOf(id))!.part.id;
+      const moves = await db.stockMovement.findMany({ where: { item: { partId } } });
+      const sum = (k: string) => moves.reduce((s: number, m: Record<string, number>) => s + m[k], 0);
+      expect({ quantity: sum("quantityDelta"), reserved: sum("reservedDelta") }).toEqual({
+        quantity: (await stockOf(id)).quantity,
+        reserved: (await stockOf(id)).reserved,
+      });
+    }
+  });
+
+  it("возврат к Bazon: снова ведёт он, дублей нет, старый наряд второй раз не расходуется", async () => {
+    const { changeBazonMode } = await import("@/lib/integrations/bazon/mode");
+    const parts = await db.part.count();
+    await changeBazonMode(db, { connectionId, to: "READ_APPLY" });
+    for (const id of [25, 26, 27]) sellInBazon(id, 0);
+    await run();
+    expect(await db.part.count()).toBe(parts);
+    expect(await stockOf(25)).toEqual({ quantity: 0, reserved: 0, isActive: false });
+    const ro = await db.stockMovement.findFirst({ where: { sourceType: "RepairOrder", item: { partId: (await partOf(26))!.part.id } } });
+    const roId = ro.sourceId.split(":")[0];
+    const { dealId } = await db.repairOrder.findUnique({ where: { id: roId } });
+    expect(await closeRo({ dealId, roId })).toEqual([]);
+    expect(await stockOf(26)).toMatchObject({ quantity: 0, reserved: 0 });
+  });
+
+  it("Bazon отключили посреди прохода: проход больше ничего не пишет", async () => {
+    const { changeBazonMode } = await import("@/lib/integrations/bazon/mode");
+    await usedPart(28);
+    sellInBazon(28, 0);
+    fake.onProducts = async () => {
+      fake.onProducts = null;
+      await changeBazonMode(db, { connectionId, to: "OFF" });
+    };
+    const issues = await db.integrationIssue.count();
+    expect(await run()).toEqual({ status: "skipped", reason: "OFF" });
+    expect(await stockOf(28)).toEqual({ quantity: 1, reserved: 0, isActive: true });
+    expect(await db.integrationIssue.count()).toBe(issues);
+    const last = await db.integrationRun.findFirst({ orderBy: { startedAt: "desc" } });
+    expect(last.status).toBe("STOPPED");
+    const conn = await db.integrationConnection.findUnique({ where: { id: connectionId } });
+    expect(conn).toMatchObject({ leaseOwner: null, consecutiveFailures: 0, mode: "OFF" });
+    await changeBazonMode(db, { connectionId, to: "READ_APPLY" });
+    await run();
+    expect(await stockOf(28)).toMatchObject({ quantity: 0, isActive: false });
   });
 
   it("пропавший из Bazon товар снимается с витрины, вернувшийся — возвращается без потери наших правок", async () => {

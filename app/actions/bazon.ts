@@ -23,6 +23,10 @@ import {
   type BazonStorage,
 } from "@/lib/integrations/bazon/catalog";
 import { parseCharDictionary } from "@/lib/integrations/bazon/fields";
+import { changeBazonMode, type ModeChange } from "@/lib/integrations/bazon/mode";
+import { confirmWriteOff } from "@/lib/fulfillment/external-stock";
+import { requireRole } from "@/lib/auth";
+import { actorId } from "@/lib/wms-host";
 import { PROCESS_LEASE_OWNER, bazonTransport, loadBazonConnection } from "@/lib/integrations/bazon/runtime";
 
 const PAGE = "/admin/settings/bazon";
@@ -190,6 +194,14 @@ export async function saveBazonSettings(_prev: BazonActionState | null, formData
   return { error: null, message: "Настройки сохранены" };
 }
 
+function takeoverText(change: ModeChange): string {
+  if (!change.takeover) return "";
+  const n = change.takeover.consumed;
+  return ` Остатки теперь ведёт склад сайта: приёмка, корректировка и списание этих товаров снова доступны.${
+    n ? ` Списано у нас отданных деталей, которые не успели списать в Bazon: ${n}.` : ""
+  }`;
+}
+
 export async function setBazonMode(_prev: BazonActionState | null, formData: FormData): Promise<BazonActionState> {
   const session = await requirePermission("settings.manage");
   const db = await tenantDb();
@@ -205,12 +217,11 @@ export async function setBazonMode(_prev: BazonActionState | null, formData: For
   if (mode === "READ_APPLY" && !conn.lastShadowSuccessAt) {
     return { error: "Сначала включите тестовый режим и дождитесь успешного прохода — его отчёт покажет, что изменится на витрине" };
   }
-  await db.integrationConnection.update({
-    where: { id: conn.id },
-    data: {
-      mode,
-      ...(mode === "SHADOW" || mode === "READ_APPLY" ? { syncRequestedAt: new Date(), nextAttemptAt: null } : {}),
-    },
+  const change = await changeBazonMode(db, {
+    connectionId: conn.id,
+    to: mode,
+    data: mode === "SHADOW" || mode === "READ_APPLY" ? { syncRequestedAt: new Date(), nextAttemptAt: null } : {},
+    actorId: actorId(session),
   });
   await recordAudit({
     actor: session,
@@ -218,10 +229,10 @@ export async function setBazonMode(_prev: BazonActionState | null, formData: For
     targetType: "IntegrationConnection",
     targetId: conn.id,
     targetLabel: "Bazon",
-    metadata: { from: conn.mode, to: mode },
+    metadata: { from: change.from, to: mode, ...(change.takeover ?? {}) },
   });
   revalidatePath(PAGE);
-  return { error: null, message: "Режим изменён" };
+  return { error: null, message: `Режим изменён.${takeoverText(change)}` };
 }
 
 export async function requestBazonSync(): Promise<BazonActionState> {
@@ -275,16 +286,17 @@ export async function disconnectBazon(): Promise<BazonActionState> {
   } catch {
     // Отзыв не удался — токены всё равно стираем, Bazon сам их просрочит.
   }
-  await db.integrationConnection.update({
-    where: { id: conn.id },
+  const change = await changeBazonMode(db, {
+    connectionId: conn.id,
+    to: "OFF",
     data: {
-      mode: "OFF",
       credentialsEnc: null,
       accessTokenEnc: null,
       refreshTokenEnc: null,
       accessExpiresAt: null,
       syncRequestedAt: null,
     },
+    actorId: actorId(session),
   });
   await recordAudit({
     actor: session,
@@ -294,5 +306,30 @@ export async function disconnectBazon(): Promise<BazonActionState> {
     targetLabel: "Bazon",
   });
   revalidatePath(PAGE);
-  return { error: null, message: "Отключено. Товары остались на витрине с последними данными." };
+  return { error: null, message: `Отключено. Товары остались на витрине с последними данными.${takeoverText(change)}` };
+}
+
+/**
+ * «Уже списано» в списке ожидающих списания. Доступ — у тех, кто закрывает
+ * наряды и заказы, а не только у владельца настроек.
+ */
+export async function confirmBazonWriteOff(formData: FormData): Promise<void> {
+  const session = await requireRole(["ADMIN", "MANAGER"]);
+  const sourceId = String(formData.get("sourceId") ?? "");
+  if (!sourceId) return;
+  const db = await tenantDb();
+  const done = await db.$transaction((tx) => confirmWriteOff(tx, { sourceId, actorId: actorId(session) }));
+  const conn = await loadBazonConnection(db);
+  if (done && conn) {
+    await recordAudit({
+      actor: session,
+      action: "integration.write_off_confirm",
+      targetType: "IntegrationConnection",
+      targetId: conn.id,
+      targetLabel: "Bazon",
+      metadata: { sourceId },
+    });
+  }
+  revalidatePath(PAGE);
+  revalidatePath("/admin/warehouse");
 }

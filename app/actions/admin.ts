@@ -5,7 +5,7 @@ import { requireRole } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { REPAIR_ORDER_STATUS_LABELS } from "@/lib/utils";
-import { consumeApprovedEstimateParts } from "@/lib/fulfillment/consume-parts";
+import { consumeApprovedEstimateParts, type IssuedExternally } from "@/lib/fulfillment/consume-parts";
 import { actorId } from "@/lib/wms-host";
 import { parseDatetimeLocalInput } from "@/lib/timezone";
 import { applyReschedule, type ReschedulePort } from "@/lib/scheduling/reschedule";
@@ -14,7 +14,7 @@ import { deleteOrphanImages } from "@/lib/uploads";
 export async function updateRepairOrderStatus(
   repairOrderId: string,
   newStatus: string
-): Promise<void> {
+): Promise<{ writeOffInBazon: string[] }> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
   const session = await requireRole(["ADMIN", "MANAGER"]);
@@ -33,10 +33,12 @@ export async function updateRepairOrderStatus(
   const enteringCompleted =
     newStatus === "COMPLETED" && prior !== null && prior.status !== "COMPLETED";
 
+  // Детали с остатком в Bazon: у нас не списаны, списать должен человек там.
+  let issued: IssuedExternally[] = [];
   await db.$transaction(async (tx) => {
     await tx.repairOrder.update({ where: { id: repairOrderId }, data: updateData });
     if (enteringCompleted && prior) {
-      await consumeApprovedEstimateParts(tx, {
+      issued = await consumeApprovedEstimateParts(tx, {
         dealId: prior.dealId,
         sourceType: "RepairOrder",
         sourceId: repairOrderId,
@@ -87,6 +89,13 @@ export async function updateRepairOrderStatus(
       console.error("[status-change sms]", err);
     }
   }
+
+  if (!issued.length) return { writeOffInBazon: [] };
+  const parts = (await db.part.findMany({
+    where: { id: { in: issued.map((i) => i.partId) } },
+    select: { name: true },
+  })) as Array<{ name: string }>;
+  return { writeOffInBazon: parts.map((p) => p.name) };
 }
 
 export async function deleteRepairOrder(repairOrderId: string): Promise<void> {

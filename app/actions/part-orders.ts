@@ -15,7 +15,7 @@ import { TENANT_KEY, actorId, defaultWarehouseId } from "@/lib/wms-host";
 import { publishPartsOrderCreated } from "@/lib/staff-notifications/business-events";
 import type { StaffNotificationPublishTx } from "@/lib/staff-notifications/publish";
 import { SITE_URL } from "@/lib/site-url";
-import { externallyManagedPartIds, holdForOrder } from "@/lib/integrations/bazon/holds";
+import { externallyManagedPartIds, holdForOrder, lockStockOwner } from "@/lib/fulfillment/external-stock";
 
 interface OrderInput {
   items: { partId: string; quantity: number }[];
@@ -152,6 +152,8 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
       // through the WMS ledger (not a direct Part write). Idempotency key is
       // per (order, part) so a retry never double-consumes.
       const warehouseId = await defaultWarehouseId(tx);
+      // Чей остаток — решаем один раз и держим до конца транзакции.
+      await lockStockOwner(tx);
 
       // Authoritative availability check INSIDE the tx with a row lock. The
       // pre-check above runs outside any transaction, so two concurrent
@@ -170,8 +172,8 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
       }
 
       // Товары, остатком которых владеет Bazon, не списываем, а бронируем:
-      // продажу менеджер оформляет в Bazon руками, бронь снимается сменой
-      // статуса заказа (lib/integrations/bazon/holds.ts).
+      // продажу менеджер оформляет в Bazon руками
+      // (lib/fulfillment/external-stock.ts).
       const external = await externallyManagedPartIds(tx, orderItems.map((i) => i.partId));
 
       for (const item of orderItems) {

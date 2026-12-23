@@ -139,6 +139,21 @@ export async function releasePartLinesForEstimate(
   }
 }
 
+/**
+ * Снять бронь одной строки, деталь по которой отдана, но списывается не у нас
+ * (lib/fulfillment/external-stock.ts). Количество — из журнала, а не из строки:
+ * по той же причине, что и выше.
+ */
+export async function releaseIssuedLineHold(
+  client: DbClientPort,
+  line: { id: string; partId: string },
+  actorId?: string,
+): Promise<void> {
+  const qty = (await outstandingHolds(client, [line.id])).get(line.id) ?? 0;
+  if (qty <= 0) return;
+  await releaseForLine(client, { partId: line.partId, qty, lineId: line.id, version: "issued", actorId });
+}
+
 /** Reserve every PART-line hold for an estimate (e.g. a freshly cloned DRAFT child). */
 export async function reservePartLinesForEstimate(
   client: DbClientPort,

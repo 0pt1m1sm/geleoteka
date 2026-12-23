@@ -5,7 +5,9 @@ import { getSession } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { getOpenPackLines, getPackedLines } from "@/app/actions/packing";
 import { listWarehouses, resolveWarehouseId } from "@/app/actions/warehouses";
+import { externalPackLines } from "@/lib/warehouse/pack";
 import { PageHeader } from "@/components/ui";
+import { ExternalLinesNote } from "@/components/admin/ExternalLinesNote";
 import { PackBox } from "@/components/admin/PackBox";
 import { WarehouseSwitcher } from "@/components/admin/WarehouseSwitcher";
 
@@ -34,7 +36,7 @@ export default async function PackingOrderPage({ params, searchParams }: Props) 
 
   const warehouses = await listWarehouses();
   const warehouseId = await resolveWarehouseId(sp.wh, warehouses);
-  const [lines, packedLines] = await Promise.all([getOpenPackLines(id, warehouseId), getPackedLines(id)]);
+  const [lines, packedLines, external] = await Promise.all([getOpenPackLines(id, warehouseId), getPackedLines(id), externalPackLines(db, id)]);
 
   return (
     <div className="space-y-8">
@@ -46,6 +48,7 @@ export default async function PackingOrderPage({ params, searchParams }: Props) 
         backLabel="Выдача"
         actions={<WarehouseSwitcher warehouses={warehouses} current={warehouseId} />}
       />
+      <ExternalLinesNote lines={external} />
       <PackBox orderId={id} lines={lines} packedLines={packedLines} warehouseId={warehouseId} />
     </div>
   );

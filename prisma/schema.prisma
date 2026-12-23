@@ -3050,8 +3050,9 @@ model IntegrationConnection {
   @@index([tenantId])
 }
 
-/// Связь «наша запись ↔ запись внешней системы». Для товара наличие активной
-/// связи значит: остатком и ценой владеет внешняя система, а не наш склад.
+/// Связь «наша запись ↔ запись внешней системы». Кто владеет остатком и ценой
+/// товара, решает РЕЖИМ подключения (lib/fulfillment/external-stock.ts): после
+/// отключения связи остаются, а складом распоряжаемся мы.
 model ExternalLink {
   tenantId     String
   id           String  @id @default(cuid())
@@ -3111,7 +3112,7 @@ model IntegrationRun {
   mode         IntegrationMode
   startedAt    DateTime        @default(now())
   finishedAt   DateTime?
-  /// RUNNING | OK | FAILED
+  /// RUNNING | OK | FAILED | STOPPED (режим сменили посреди прохода)
   status       String          @default("RUNNING")
   errorCode    String?
   /// Счётчики и выборка расхождений (без секретов и персональных данных).

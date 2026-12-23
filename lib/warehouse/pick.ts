@@ -9,6 +9,8 @@ import {
   enrichOpenConsumeLines,
   applyScanConsume,
   consumedLinesRecap,
+  describeExternalLines,
+  splitByStockOwner,
   type DoneConsumeLine,
   type RequiredConsumeLine,
 } from "./scan-consume";
@@ -88,6 +90,17 @@ async function requiredPickLines(
     .map((l) => ({ lineKey: l.id, partId: l.partId as string, requiredQty: Math.round(l.qty) }));
 }
 
+/** Строки, которые отбирают на НАШЕМ складе; null — тот же запрет по статусу. */
+async function ownRequiredPickLines(client: DbClientPort, repairOrderId: string): Promise<RequiredConsumeLine[] | null> {
+  const lines = await requiredPickLines(client, repairOrderId);
+  return lines && (await splitByStockOwner(client, lines)).own;
+}
+
+/** Строки наряда в работе, чей остаток ведёт внешняя система. */
+export async function externalPickLines(client: DbClientPort, repairOrderId: string): Promise<DoneConsumeLine[]> {
+  return describeExternalLines(client, await requiredPickLines(client, repairOrderId));
+}
+
 /** Already-picked lines — what has left the shelf for this RO. Read-only recap
  *  (no status gate), so a finished sheet names WHAT was picked. */
 export async function pickedLinesForOrder(
@@ -114,7 +127,7 @@ export async function openPickLinesForOrder(
     client,
     "RepairOrder",
     repairOrderId,
-    await requiredPickLines(client, repairOrderId),
+    await ownRequiredPickLines(client, repairOrderId),
     warehouseId,
   );
   // RO callers address lines by `lineId` (the historical field name).
@@ -158,7 +171,7 @@ export async function applyPickLine(
     client,
     "RepairOrder",
     input.repairOrderId,
-    await requiredPickLines(client, input.repairOrderId),
+    await ownRequiredPickLines(client, input.repairOrderId),
     warehouseId,
   );
   return applyScanConsume(client, {

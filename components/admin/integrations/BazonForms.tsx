@@ -145,18 +145,18 @@ export function BazonSettingsForm({
 }
 
 const MODE_OPTIONS: Array<{ value: string; label: string; hint: string }> = [
-  { value: "OFF", label: "Выключено", hint: "Сайт к Bazon не обращается." },
+  { value: "OFF", label: "Выключено", hint: "Сайт к Bazon не обращается. Остатки и цены этих товаров ведёт склад сайта. Перед повторным включением внесите в Bazon всё, что продали за это время: сайт примет остатки Bazon." },
   {
     value: "SHADOW",
     label: "Тестовый режим",
-    hint: "Сайт читает каталог Bazon и показывает здесь, что изменилось бы. Витрина не меняется.",
+    hint: "Сайт читает каталог Bazon и показывает здесь, что изменилось бы. Витрина не меняется, остатки ведёт склад сайта.",
   },
   {
     value: "READ_APPLY",
     label: "Рабочий режим",
     hint: "Каталог, цены и остатки на сайте каждые 5 минут приводятся к Bazon.",
   },
-  { value: "PAUSED", label: "Пауза", hint: "Синхронизация остановлена, витрина замирает на последнем состоянии." },
+  { value: "PAUSED", label: "Пауза", hint: "Синхронизация остановлена, витрина замирает на последнем состоянии. Остатки по-прежнему ведутся в Bazon." },
 ];
 
 export function BazonModeForm({ mode, canApply }: { mode: string; canApply: boolean }): React.ReactElement {
