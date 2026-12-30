@@ -43,7 +43,7 @@ export function CMSRichtextEditor({
 
   useEffect(() => {
     if (!section) return;
-    section.reportDirty(schemaKey, dirty);
+    return section.reportDirty(schemaKey, dirty);
   }, [section, schemaKey, dirty]);
 
   function save(): void {
@@ -81,18 +81,9 @@ export function CMSRichtextEditor({
           variant="secondary"
           size="sm"
           onClick={() => setShowPreview((v) => !v)}
+          leftIcon={showPreview ? <EyeOff size={14} /> : <Eye size={14} />}
         >
-          {showPreview ? (
-            <>
-              <EyeOff size={14} className="mr-1.5" />
-              Скрыть предпросмотр
-            </>
-          ) : (
-            <>
-              <Eye size={14} className="mr-1.5" />
-              Предпросмотр
-            </>
-          )}
+          {showPreview ? "Скрыть предпросмотр" : "Предпросмотр"}
         </Button>
         {section && dirty ? (
           <span className="text-[10px] uppercase tracking-wider text-[var(--color-warning,#f59e0b)]">

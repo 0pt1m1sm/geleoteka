@@ -426,7 +426,7 @@ export const CMS_SCHEMA = {
     type: "image",
     group: "home",
     label: "Hero — фоновое изображение",
-    helperText: "Полноэкранный фон главной. Рекомендуется 4К landscape, JPG/WebP.",
+    helperText: "Полноэкранный фон главной. Рекомендуется 4К landscape, JPG/WebP. Пусто — стандартное фото.",
     defaultValue: "/images/hero/g-class-4k.jpg",
   },
 
