@@ -39,7 +39,7 @@ export function CMSTextEditor({
 
   useEffect(() => {
     if (!section) return;
-    section.reportDirty(schemaKey, dirty);
+    return section.reportDirty(schemaKey, dirty);
   }, [section, schemaKey, dirty]);
 
   function save(): void {

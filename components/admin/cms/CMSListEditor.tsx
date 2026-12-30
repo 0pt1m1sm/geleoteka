@@ -78,7 +78,7 @@ export function CMSListEditor({
 
   useEffect(() => {
     if (!section) return;
-    section.reportDirty(schemaKey, dirty);
+    return section.reportDirty(schemaKey, dirty);
   }, [section, schemaKey, dirty]);
 
   function move(index: number, dir: -1 | 1): void {
@@ -222,8 +222,7 @@ export function CMSListEditor({
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" variant="secondary" size="sm" onClick={addRow}>
-          <Plus size={14} className="mr-1.5" aria-hidden />
+        <Button type="button" variant="secondary" size="sm" onClick={addRow} leftIcon={<Plus size={14} />}>
           Добавить
         </Button>
         {section ? null : (
