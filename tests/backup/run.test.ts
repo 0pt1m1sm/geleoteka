@@ -23,7 +23,7 @@ const old = ["2026-12-28", "2026-12-29", "2026-12-30"].map((d) => `daily/${d}T00
 const now = new Date("2026-12-31T00:17:00Z");
 
 function memoryStore(initial: string[] = []): BackupStore & { files: Map<string, Buffer>; removed: string[] } {
-  const files = new Map(initial.map((k) => [k, Buffer.from("old")]));
+  const files = new Map<string, Buffer>(initial.map((k) => [k, Buffer.from("old")]));
   const removed: string[] = [];
   return {
     files,
