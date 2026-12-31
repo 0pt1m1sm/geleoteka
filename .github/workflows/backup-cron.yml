@@ -1,0 +1,48 @@
+name: backup-cron
+
+# Ежедневная резервная копия базы. Копию делает само приложение
+# (app/api/internal/backup), отсюда только сигнал: снаружи до базы не достучаться.
+#
+# Два запуска за ночь намеренно: GitHub иногда пропускает расписание. Если
+# первый удался, второй отвечает already-done-today и ничего не делает.
+#
+# Секрет: MAIL_SYNC_CRON_SECRET — тот же, что у mail-sync-cron.
+
+on:
+  schedule:
+    - cron: "17 0 * * *" # 03:17 МСК
+    - cron: "47 3 * * *" # 06:47 МСК
+  workflow_dispatch: {}
+
+concurrency:
+  group: backup-cron
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Request backup
+        env:
+          SECRET: ${{ secrets.MAIL_SYNC_CRON_SECRET }}
+          URL: https://geleoteka.ru/api/internal/backup
+        run: |
+          # Обрыв сети здесь — тоже провал: молчаливо несделанная копия хуже
+          # красного прогона. Повтор безопасен, лишней копии не будет.
+          for i in 1 2 3; do
+            code=$(curl -sS -o /tmp/resp.json -w '%{http_code}' -X POST "$URL" \
+              -H "Authorization: Bearer $SECRET" --max-time 280 || true)
+            echo "attempt $i → HTTP ${code:-000}"
+            if [ "$code" = "200" ]; then
+              cat /tmp/resp.json; echo
+              grep -q '"already-running"' /tmp/resp.json || exit 0
+            else
+              head -c 500 /tmp/resp.json 2>/dev/null || true; echo
+            fi
+            [ "$i" = 3 ] || sleep 60
+          done
+          echo "Резервная копия НЕ сделана" >&2
+          exit 1
