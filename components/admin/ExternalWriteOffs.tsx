@@ -41,7 +41,9 @@ export async function ExternalWriteOffs({ canConfirm }: { canConfirm: boolean })
                   · {formatDateTime(p.since, locale, { dateStyle: "short", timeStyle: "short" })}
                 </div>
               </div>
-              {canConfirm ? (
+              {p.sale !== null ? (
+                <span className="text-xs text-[var(--foreground-muted)]">Выдайте сделку {p.sale ? `№ ${p.sale}` : ""} в Bazon</span>
+              ) : canConfirm ? (
                 <form action={confirmBazonWriteOff}>
                   <input type="hidden" name="holdId" value={p.id} />
                   <button type="submit" className="btn btn-ghost text-xs">

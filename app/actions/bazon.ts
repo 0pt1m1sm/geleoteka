@@ -8,6 +8,7 @@
  * Каждое изменение — в журнал действий.
  */
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { requirePermission } from "@/lib/authz";
 import { recordAudit } from "@/lib/audit";
@@ -27,6 +28,8 @@ import { changeBazonMode, type ModeChange } from "@/lib/integrations/bazon/mode"
 import { confirmWriteOff } from "@/lib/stock/holds";
 import { requireRole } from "@/lib/auth";
 import { PROCESS_LEASE_OWNER, bazonTransport, loadBazonConnection } from "@/lib/integrations/bazon/runtime";
+import { runTrialSale, withBazonLease, type TrialResult } from "@/lib/integrations/bazon/sales";
+import { normalizeOem } from "@/lib/part-reference";
 
 const PAGE = "/admin/settings/bazon";
 const MODES = ["OFF", "SHADOW", "READ_APPLY", "PAUSED"] as const;
@@ -86,6 +89,9 @@ export async function saveBazonCredentials(_prev: BazonActionState | null, formD
       lastErrorCode: null,
       consecutiveFailures: 0,
       nextAttemptAt: null,
+      // Другая учётная запись — другие права: пробу проводят заново.
+      salesEnabled: false,
+      salesTrialAt: null,
       settings: { ...(conn.settings ?? {}), apiBaseUrl, login },
     },
   });
@@ -233,6 +239,90 @@ export async function setBazonMode(_prev: BazonActionState | null, formData: For
   return { error: null, message: `Режим изменён.${takeoverText(change)}` };
 }
 
+export interface BazonTrialState extends TrialResult {
+  product: string | null;
+}
+
+/** Пробная сделка: создать на одну деталь, зарезервировать, отменить. */
+export async function runBazonTrialSale(_prev: BazonTrialState | null, formData: FormData): Promise<BazonTrialState> {
+  const session = await requirePermission("settings.manage");
+  const db = await tenantDb();
+  const conn = await loadBazonConnection(db);
+  const no = (error: string, product: string | null = null): BazonTrialState => ({ ok: false, steps: [], error, product });
+  if (!conn?.credentialsEnc || conn.mode !== "READ_APPLY") return no("Проба доступна в рабочем режиме Bazon");
+  const query = String(formData.get("product") ?? "").trim().slice(0, 100);
+  if (!query) return no("Укажите артикул детали или её номер в Bazon");
+
+  const links = (await db.externalLink.findMany({
+    where: { connectionId: conn.id, entityType: "PART", status: "ACTIVE" },
+    select: { externalId: true, localId: true },
+  })) as Array<{ externalId: string; localId: string }>;
+  const byPart = new Map(links.map((l) => [l.localId, l.externalId]));
+  const exact = links.find((l) => l.externalId === query);
+  const matches = (await db.part.findMany({
+    where: exact
+      ? { id: exact.localId }
+      : { OR: [{ article: { equals: query, mode: "insensitive" } }, { sku: { equals: normalizeOem(query), mode: "insensitive" } }] },
+    select: { id: true, name: true },
+    take: 50,
+  })) as Array<{ id: string; name: string }>;
+  const found = matches.flatMap((p) => (byPart.has(p.id) ? [{ name: p.name, externalId: byPart.get(p.id) as string }] : []));
+  if (!found.length) return no("Среди товаров из Bazon такой детали нет");
+  if (found.length > 1) {
+    return no(`Деталей с таким артикулом несколько. Введите номер одной из них в Bazon: ${found.slice(0, 10).map((f) => f.externalId).join(", ")}`);
+  }
+
+  const product = `${found[0].name} (Bazon id ${found[0].externalId})`;
+  const trialId = randomUUID();
+  let result: TrialResult;
+  try {
+    const settings = parseSettings(conn.settings);
+    const out = await withBazonLease(
+      { db, transport: bazonTransport(settings.apiBaseUrl), vaultKey: resolveVaultKey(), leaseOwner: `${PROCESS_LEASE_OWNER}:trial` },
+      conn,
+      (api, s) => runTrialSale(api, { productId: Number(found[0].externalId), storageIds: s.storageIds, trialId, now: new Date() }),
+    );
+    if (out === "BUSY") return no("Сейчас идёт синхронизация — повторите через минуту", product);
+    result = out;
+  } catch (err) {
+    result = { ok: false, steps: [], error: `${explain(err)}. Проверьте в Bazon, не осталось ли сделки «Проверка связи с сайтом»` };
+  }
+  if (result.ok) await db.integrationConnection.update({ where: { id: conn.id }, data: { salesTrialAt: new Date() } });
+  await recordAudit({
+    actor: session,
+    action: "integration.trial_sale",
+    targetType: "IntegrationConnection",
+    targetId: conn.id,
+    targetLabel: "Bazon",
+    metadata: { productId: found[0].externalId, trialId, ok: result.ok, steps: result.steps, error: result.error },
+  });
+  revalidatePath(PAGE);
+  return { ...result, product };
+}
+
+export async function setBazonSales(_prev: BazonActionState | null, formData: FormData): Promise<BazonActionState> {
+  const session = await requirePermission("settings.manage");
+  const db = await tenantDb();
+  const conn = await loadBazonConnection(db);
+  if (!conn) return { error: "Сначала подключите Bazon" };
+  const enabled = formData.get("enabled") === "1";
+  if (enabled && !conn.salesTrialAt) return { error: "Сначала проведите пробную сделку" };
+  await db.integrationConnection.update({ where: { id: conn.id }, data: { salesEnabled: enabled } });
+  await recordAudit({
+    actor: session,
+    action: "integration.sales_toggle",
+    targetType: "IntegrationConnection",
+    targetId: conn.id,
+    targetLabel: "Bazon",
+    metadata: { enabled },
+  });
+  revalidatePath(PAGE);
+  return {
+    error: null,
+    message: enabled ? "Новые заказы с сайта будут становиться сделками в Bazon" : "Новые заказы в Bazon больше не отправляются. Уже созданные сделки сайт доведёт до конца",
+  };
+}
+
 export async function requestBazonSync(): Promise<BazonActionState> {
   const session = await requirePermission("settings.manage");
   const db = await tenantDb();
@@ -293,6 +383,9 @@ export async function disconnectBazon(): Promise<BazonActionState> {
       refreshTokenEnc: null,
       accessExpiresAt: null,
       syncRequestedAt: null,
+      // Другая учётная запись — другие права: пробу проводят заново.
+      salesEnabled: false,
+      salesTrialAt: null,
     },
   });
   await recordAudit({

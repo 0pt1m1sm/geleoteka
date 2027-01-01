@@ -13,7 +13,8 @@ import { publishPartsOrderCreated } from "@/lib/staff-notifications/business-eve
 import type { StaffNotificationPublishTx } from "@/lib/staff-notifications/publish";
 import { SITE_URL } from "@/lib/site-url";
 import { availableStock, STOCK_SELECT, type StockFields } from "@/lib/stock/available";
-import { holdForOrder, lockAvailable } from "@/lib/stock/holds";
+import { holdForOrder, lockAvailable, lockStockOwner } from "@/lib/stock/holds";
+import { queueSale } from "@/lib/integrations/bazon/sale-queue";
 
 interface OrderInput {
   items: { partId: string; quantity: number }[];
@@ -129,6 +130,8 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
 
     // Create order + hold stock in transaction
     const order = await db.$transaction(async (tx) => {
+      // До товаров: поручение Bazon ниже тоже берёт строку подключения.
+      await lockStockOwner(tx);
       const orderNumber = await nextPartOrderNumber(tx);
       const created = await tx.partShipment.create({
         data: {
@@ -159,6 +162,8 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
           actorId: session?.id,
         });
       }
+
+      await queueSale(tx, { id: created.id, number: orderNumber, partIds: orderItems.map((i) => i.partId) });
 
       const customer = (await tx.user.findUnique({
         where: { id: guestResult.userId },

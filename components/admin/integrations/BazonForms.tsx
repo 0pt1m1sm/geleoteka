@@ -6,9 +6,11 @@ import { Alert, Button, Checkbox, Input, Select } from "@/components/ui";
 import {
   disconnectBazon,
   requestBazonSync,
+  runBazonTrialSale,
   saveBazonCredentials,
   saveBazonSettings,
   setBazonMode,
+  setBazonSales,
   testBazonConnection,
   type BazonActionState,
   type BazonTestResult,
@@ -45,7 +47,7 @@ export function BazonCredentialsForm({
         defaultValue={login ?? ""}
         placeholder="например, c1_geleoteka_site"
         autoComplete="off"
-        helperText="Отдельный пользователь Bazon только с правами на чтение — не личный логин сотрудника: вход под одним логином выбивает другие сессии"
+        helperText="Отдельный пользователь Bazon, не личный логин сотрудника: вход под одним логином выбивает другие сессии. Права: чтение, а для отправки заказов — ещё создание, резерв и отмена сделок"
       />
       <Input
         name="password"
@@ -242,5 +244,47 @@ export function BazonDisconnectButton(): React.ReactElement {
       )}
       <Result state={state} />
     </div>
+  );
+}
+
+export function BazonTrialForm(): React.ReactElement {
+  const [state, action, pending] = useActionState(runBazonTrialSale, null);
+  return (
+    <form action={action} className="space-y-3">
+      <Input
+        name="product"
+        label="Деталь для пробы"
+        placeholder="артикул или номер в Bazon"
+        helperText="Создаст в Bazon сделку на одну штуку, зарезервирует и сразу отменит. Возьмите деталь, которую сейчас никто не покупает"
+      />
+      {state ? (
+        <Alert variant={state.ok ? "success" : "error"}>
+          <div className="space-y-1">
+            {state.product ? <p className="font-medium">{state.product}</p> : null}
+            {state.steps.map((s) => (
+              <p key={s}>{s}</p>
+            ))}
+            {state.error ? <p>{state.error}</p> : null}
+          </div>
+        </Alert>
+      ) : null}
+      <Button type="submit" variant="secondary" isLoading={pending} disabled={pending}>
+        Провести пробную сделку
+      </Button>
+    </form>
+  );
+}
+
+export function BazonSalesToggle({ enabled, canEnable }: { enabled: boolean; canEnable: boolean }): React.ReactElement {
+  const [state, action, pending] = useActionState(setBazonSales, null);
+  return (
+    <form action={action} className="space-y-3">
+      <input type="hidden" name="enabled" value={enabled ? "0" : "1"} />
+      <Result state={state} />
+      <Button type="submit" variant={enabled ? "outline" : "primary"} isLoading={pending} disabled={pending || (!enabled && !canEnable)}>
+        {enabled ? "Не отправлять новые заказы" : "Отправлять заказы в Bazon"}
+      </Button>
+      {!enabled && !canEnable ? <p className="text-xs text-[var(--foreground-muted)]">Станет доступно после успешной пробной сделки.</p> : null}
+    </form>
   );
 }

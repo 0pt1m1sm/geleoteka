@@ -11,7 +11,7 @@
  *    (429), а цикл «вход → отказ → вход» выбивал бы и людей под тем же логином.
  */
 
-import { BazonError, bazonGet, bazonLogin, bazonRefresh, type BazonTokens, type BazonTransport } from "./client";
+import { BazonError, bazonGet, bazonLogin, bazonPost, bazonRefresh, type BazonTokens, type BazonTransport, type BazonWriteMethod } from "./client";
 import { decryptSecret, encryptSecret, secretAad } from "../vault";
 
 export const LOGIN_COOLDOWN_MS = 10 * 60_000;
@@ -128,17 +128,26 @@ export class BazonSession {
   }
 
   async get(path: string, params: Parameters<typeof bazonGet>[3] = {}): Promise<unknown> {
+    return this.call((access) => bazonGet(this.transport, access, path, params));
+  }
+
+  /** Запись. Повтор здесь только при 401: такой запрос Bazon не выполнял. */
+  async post(path: BazonWriteMethod, body: Record<string, unknown>): Promise<unknown> {
+    return this.call((access) => bazonPost(this.transport, access, path, body));
+  }
+
+  private async call(send: (access: string) => Promise<unknown>): Promise<unknown> {
     const wait = this.lastRequestAt + MIN_REQUEST_GAP_MS - this.clock.now();
     if (wait > 0) await this.clock.sleep(wait);
     this.lastRequestAt = this.clock.now();
     const access = await this.ensureAccess();
     try {
-      return await bazonGet(this.transport, access, path, params);
+      return await send(access);
     } catch (err) {
       // Доступ отозван раньше срока — одна попытка с обновлённой парой.
       if (err instanceof BazonError && err.kind === "AUTH" && this.tokens) {
         this.tokens = { ...this.tokens, accessExpiresAt: new Date(0) };
-        return bazonGet(this.transport, await this.ensureAccess(), path, params);
+        return send(await this.ensureAccess());
       }
       throw err;
     }

@@ -53,6 +53,8 @@ const BORN_MULTI_TENANT = new Set([
   "DonorVehicleRule",
   // Брони деталей (миграция 20270101120000_stock_without_wms).
   "PartHold",
+  // Сделки Bazon по заказам сайта (миграция 20270102100000_bazon_sales).
+  "ExternalSale",
 ]);
 
 describe("колонка арендатора в схеме", () => {

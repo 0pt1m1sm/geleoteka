@@ -15,6 +15,7 @@ import { tenantDb } from "@/lib/tenant/scoped-db";
 import { resolveVaultKey } from "../vault";
 import { isAllowedBazonUrl, type BazonTransport } from "./client";
 import { parseSettings } from "./catalog";
+import { runBazonSales } from "./sales";
 import { runBazonSync, type SyncResult } from "./sync";
 
 export const BAZON_AUTH_BASE_URL = "https://a.baz-on.ru";
@@ -74,12 +75,13 @@ export async function bazonWorkerStep(now = new Date()): Promise<{ delayMs: numb
   const db = await tenantDb();
   const conn = await loadBazonConnection(db);
   if (!conn || (conn.mode !== "SHADOW" && conn.mode !== "READ_APPLY")) return { delayMs: IDLE_POLL_MS, result: null };
-  if (!isSyncDue(conn as any, now)) return { delayMs: ACTIVE_POLL_MS, result: null };
+  const due = isSyncDue(conn as any, now);
   const settings = parseSettings(conn.settings);
-  const result = await runBazonSync(
-    { db, transport: bazonTransport(settings.apiBaseUrl), vaultKey: resolveVaultKey(), leaseOwner: PROCESS_LEASE_OWNER },
-    conn.id,
-  );
+  const deps = { db, transport: bazonTransport(settings.apiBaseUrl), vaultKey: resolveVaultKey(), leaseOwner: PROCESS_LEASE_OWNER };
+  // Сделки — до прохода: он прибавляет к остатку то, что Bazon держит под наши заказы.
+  if (due || !conn.nextAttemptAt || conn.nextAttemptAt <= now) await runBazonSales(deps, conn, { poll: due });
+  if (!due) return { delayMs: ACTIVE_POLL_MS, result: null };
+  const result = await runBazonSync(deps, conn.id);
   return { delayMs: ACTIVE_POLL_MS, result };
 }
 
