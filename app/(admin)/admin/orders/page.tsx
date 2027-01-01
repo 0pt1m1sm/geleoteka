@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { formatPrice, formatDate } from "@/lib/utils";
 import { ExternalWriteOffs } from "@/components/admin/ExternalWriteOffs";
+import { BazonSaleLine, type BazonSaleView } from "@/components/admin/BazonSaleLine";
 import { OrderStatusChanger } from "@/components/admin/OrderStatusChanger";
 import { Card, PageHeader } from "@/components/ui";
 
@@ -26,6 +27,15 @@ export default async function AdminOrdersPage() {
     orderBy: { createdAt: "desc" },
     take: 100,
   });
+
+  const sales = (await db.externalSale.findMany({
+    where: { orderId: { in: orders.map((o: Record<string, unknown>) => o.id as string) } },
+    select: {
+      id: true, orderId: true, status: true, cancelRequested: true, externalId: true, externalNumber: true,
+      externalState: true, sum: true, paid: true, message: true,
+    },
+  })) as Array<BazonSaleView & { orderId: string }>;
+  const saleOf = new Map(sales.map((s) => [s.orderId, s]));
 
   const total = orders.length;
   const pending = orders.filter(
@@ -53,6 +63,7 @@ export default async function AdminOrdersPage() {
           {orders.map((order: Record<string, unknown>) => {
             const items = order.items as Array<Record<string, unknown>>;
             const user = order.user as Record<string, string> | null;
+            const sale = saleOf.get(order.id as string);
 
             return (
               <div
@@ -127,6 +138,8 @@ export default async function AdminOrdersPage() {
                     );
                   })}
                 </div>
+
+                {sale ? <BazonSaleLine sale={sale} /> : null}
 
                 {/* Notes */}
                 {order.notes ? (

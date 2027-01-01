@@ -75,6 +75,8 @@ export type AuditAction =
   | "integration.sync_manual"
   | "integration.disconnect"
   | "integration.write_off_confirm"
+  | "integration.trial_sale"
+  | "integration.sales_toggle"
   | "settings.product_card_update"
   | "settings.donor_rules_update";
 
@@ -126,6 +128,8 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   "integration.settings_update": "Изменение настроек интеграции",
   "integration.mode_change": "Смена режима интеграции",
   "integration.write_off_confirm": "Подтверждение списания во внешней системе",
+  "integration.trial_sale": "Пробная сделка во внешней системе",
+  "integration.sales_toggle": "Отправка заказов во внешнюю систему",
   "integration.sync_manual": "Ручной запуск синхронизации",
   "integration.disconnect": "Отключение интеграции",
   "settings.product_card_update": "Изменение полей карточки товара",

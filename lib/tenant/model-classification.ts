@@ -136,6 +136,7 @@ export const MODEL_CLASSIFICATION: Readonly<Record<string, ModelClassification>>
   DonorVehicleRule: T("как доноры из учётной системы сервиса ложатся на справочник кузовов — правила у каждого свои"),
   IntegrationConnection: T("подключение сервиса к своему аккаунту внешней системы; секреты — его"),
   ExternalLink: T("связи своих записей с внешней системой; при сомнении TENANT, а не наследование"),
+  ExternalSale: T("сделка своего заказа во внешней системе"),
   IntegrationIssue: T(),
   IntegrationRun: T(),
 };

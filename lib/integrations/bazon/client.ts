@@ -6,8 +6,9 @@
  * его на поддельном Bazon без сети. Секреты в ошибки и логи не попадают —
  * в исключении только HTTP-статус и код ошибки Bazon.
  *
- * Только чтение: методы записи (сделки, контрагенты, фото) сюда не добавлены
- * намеренно — решение владельца 2026-12-21, сайт в Bazon не пишет.
+ * Запись — только методами из BAZON_WRITE_METHODS: сделки по заказам сайта
+ * (согласие владельца 2027-01-01). Оплаты, выдачи и возврата здесь нет
+ * намеренно: деньги и товар проводит человек в Bazon.
  */
 
 export type BazonErrorKind =
@@ -26,12 +27,15 @@ export class BazonError extends Error {
   readonly kind: BazonErrorKind;
   readonly status: number | null;
   readonly code: string | null;
-  constructor(kind: BazonErrorKind, status: number | null, code: string | null, message: string) {
+  /** Пояснение Bazon человеку. Показываем в админке, в журнал не пишем. */
+  readonly detail: string | null;
+  constructor(kind: BazonErrorKind, status: number | null, code: string | null, message: string, detail: string | null = null) {
     super(message);
     this.name = "BazonError";
     this.kind = kind;
     this.status = status;
     this.code = code;
+    this.detail = detail;
   }
   /** Короткий код для журнала и интерфейса — без деталей ответа. */
   get publicCode(): string {
@@ -100,6 +104,11 @@ function errorCodeOf(body: unknown): string | null {
   return typeof code === "string" || typeof code === "number" ? String(code).slice(0, 64) : null;
 }
 
+function errorDetailOf(body: unknown): string | null {
+  const e = (body as { error?: { message?: unknown } } | null)?.error;
+  return e && typeof e === "object" && typeof e.message === "string" && e.message.trim() ? e.message.trim().slice(0, 300) : null;
+}
+
 async function request(
   t: BazonTransport,
   url: string,
@@ -130,7 +139,7 @@ async function request(
   }
   if (!res.ok) {
     const kind = classifyStatus(res.status);
-    throw new BazonError(kind, res.status, errorCodeOf(body), `Bazon ответил ${res.status}`);
+    throw new BazonError(kind, res.status, errorCodeOf(body), `Bazon ответил ${res.status}`, errorDetailOf(body));
   }
   if (body === null) throw new BazonError("INVALID", res.status, "NOT_JSON", "Bazon вернул не JSON");
   return body;
@@ -188,5 +197,18 @@ export async function bazonGet(
   return request(t, `${t.apiBaseUrl.replace(/\/$/, "")}${path}${buildQuery(params)}`, {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
+  });
+}
+
+export const BAZON_WRITE_METHODS = ["/setContractor", "/saleCreate", "/saleReserve", "/saleCancel"] as const;
+export type BazonWriteMethod = (typeof BAZON_WRITE_METHODS)[number];
+
+/** Запись. Сама не повторяет: после обрыва неизвестно, выполнил ли Bazon запрос. */
+export async function bazonPost(t: BazonTransport, accessToken: string, path: BazonWriteMethod, body: Record<string, unknown>): Promise<unknown> {
+  if (!BAZON_WRITE_METHODS.includes(path)) throw new BazonError("INVALID", null, "METHOD_NOT_ALLOWED", "Метод записи не разрешён");
+  return request(t, `${t.apiBaseUrl.replace(/\/$/, "")}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify(body),
   });
 }

@@ -321,7 +321,13 @@ export function freeStock(rows: readonly BazonStockRow[], storageIds: readonly n
 
 export function planProduct(
   p: BazonProduct,
-  ctx: { settings: BazonSettings; conditionNames: ReadonlyMap<string, string>; dictionary?: BazonDictionary },
+  ctx: {
+    settings: BazonSettings;
+    conditionNames: ReadonlyMap<string, string>;
+    dictionary?: BazonDictionary;
+    /** Сколько штук Bazon держит под заказы самого сайта: их вычитает наша бронь. */
+    reservedForSite?: number;
+  },
 ): PlanResult {
   const dict: BazonDictionary = ctx.dictionary ?? new Map();
   if (p.type !== "part") return { kind: "skip", reason: "NOT_A_PART" };
@@ -365,7 +371,7 @@ export function planProduct(
     .map((k) => (p.fields[k] ? decodeField(k, p.fields[k], dict) : null))
     .filter((x): x is string => Boolean(x))
     .join(" ");
-  const stock = freeStock(p.byStorages, ctx.settings.storageIds);
+  const stock = freeStock(p.byStorages, ctx.settings.storageIds) + (ctx.reservedForSite ?? 0);
   const sellable =
     price !== null && price > 0 && (stock > 0 || (condition === "NEW" && ctx.settings.showOutOfStock));
 

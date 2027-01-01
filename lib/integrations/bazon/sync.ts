@@ -18,7 +18,8 @@
  *    у нас их не правили (сравнение с последним применённым значением).
  *
  * Остаток: `Part.onHand` товара Bazon = Σ свободного остатка (amount −
- * reserved) на выбранных складах Bazon. Что из него уже обещал сайт, хранят
+ * reserved) на выбранных складах Bazon плюс то, что Bazon зарезервировал под
+ * сделки по заказам сайта. Что из него уже обещал сайт, хранят
  * брони (`PartHold`, lib/stock/holds.ts): проход их не трогает, а когда остаток
  * в Bazon уменьшился, гасит только «отдано, ждёт списания».
  */
@@ -33,7 +34,7 @@ import { BazonError, type BazonTransport, type BazonTokens } from "./client";
 import { BazonSession } from "./session";
 import { capabilitiesDue, refreshCapabilities } from "./capabilities";
 import { parseCharDictionary } from "./fields";
-import { applyBazonStock } from "@/lib/stock/holds";
+import { applyBazonStock, externallyReserved } from "@/lib/stock/holds";
 import { applyDonorFitments, type FitmentStats } from "@/lib/parts/donor-fitment-sync";
 import {
   parseProductsPage,
@@ -440,8 +441,9 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
     const settings: BazonSettings = parseSettings(conn.settings);
     const session = new BazonSession({ ...ctx.transport, apiBaseUrl: settings.apiBaseUrl }, ctx.vaultKey, conn as any, {
       saveTokens: async (tokens: BazonTokens, sealed, loggedInAt) => {
-        await db.integrationConnection.update({
-          where: { id: connectionId },
+        // Отключили посреди прохода — стёртые токены обратно не возвращаем.
+        await db.integrationConnection.updateMany({
+          where: { id: connectionId, credentialsEnc: { not: null } },
           data: { ...sealed, accessExpiresAt: tokens.accessExpiresAt, ...(loggedInAt ? { lastLoginAt: loggedInAt } : {}) },
         });
       },
@@ -499,10 +501,16 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
           })) as Array<{ id: string; onHand: number; isActive: boolean }>)
         : [];
       const localById = new Map(localParts.map((p) => [p.id, p]));
+      const ourReserves = await externallyReserved(db, links.map((l) => l.localId));
 
       for (const product of parsed.products) {
         for (const k of Object.keys(product.fields)) if (seenFields.size < 300) seenFields.add(k);
-        const planned = planProduct(product, { settings: effective, conditionNames, dictionary });
+        const planned = planProduct(product, {
+          settings: effective,
+          conditionNames,
+          dictionary,
+          reservedForSite: ourReserves.get(linkByExt.get(String(product.id))?.localId ?? "") ?? 0,
+        });
         if (planned.kind === "skip") {
           if (planned.reason === "NOT_A_PART") stats.skippedNotPart += 1;
           else stats.skippedConditionUnset += 1;

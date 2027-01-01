@@ -18,9 +18,11 @@ import {
   BazonCredentialsForm,
   BazonDisconnectButton,
   BazonModeForm,
+  BazonSalesToggle,
   BazonSettingsForm,
   BazonSyncButton,
   BazonTestButton,
+  BazonTrialForm,
 } from "@/components/admin/integrations/BazonForms";
 
 const MODE_LABEL: Record<string, { label: string; variant: "neutral" | "success" | "warning" | "info" }> = {
@@ -66,7 +68,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
     d ? formatDateTime(d, locale, { dateStyle: "short", timeStyle: "medium" }) : "—";
   const conn = await loadBazonConnection(db);
   const settings = parseSettings(conn?.settings);
-  const [runs, issues, linkCounts] = conn
+  const [runs, issues, linkCounts, openSales, attentionSales] = conn
     ? await Promise.all([
         db.integrationRun.findMany({ where: { connectionId: conn.id }, orderBy: { startedAt: "desc" }, take: 6 }) as Promise<any[]>,
         db.integrationIssue.findMany({
@@ -77,8 +79,10 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
         (db.externalLink.groupBy as any)({ by: ["status"], where: { connectionId: conn.id, entityType: "PART" }, _count: { _all: true } }) as Promise<
           Array<{ status: string; _count: { _all: number } }>
         >,
+        db.externalSale.count({ where: { connectionId: conn.id, status: { in: ["QUEUED", "OPEN", "ATTENTION"] } } }) as Promise<number>,
+        db.externalSale.count({ where: { connectionId: conn.id, status: "ATTENTION" } }) as Promise<number>,
       ])
-    : [[], [], []];
+    : [[], [], [], 0, 0];
   const linked = linkCounts.find((c) => c.status === "ACTIVE")?._count._all ?? 0;
   const missing = linkCounts.find((c) => c.status === "MISSING")?._count._all ?? 0;
   const mode = (conn?.mode as string) ?? "OFF";
@@ -93,7 +97,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
       <PageHeader
         eyebrow="Настройки · Интеграции"
         title="Bazon"
-        description="Каталог, цены и остатки запчастей берутся из Bazon. Сайт в Bazon ничего не пишет: продажи с сайта и детали из заказ-нарядов менеджер списывает в Bazon сам."
+        description="Каталог, цены и остатки запчастей берутся из Bazon. Заказы с сайта можно отправлять туда сделками; детали из заказ-нарядов менеджер пока списывает в Bazon сам."
         backHref="/admin/settings/integrations"
         backLabel="Интеграции"
       />
@@ -180,9 +184,43 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
           </CardContent>
         </Card>
 
+        {mode === "READ_APPLY" || openSales ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>4. Заказы с сайта — сделками</CardTitle>
+              <CardDescription>
+                {conn?.salesEnabled ? "Включено: новый заказ сразу становится сделкой с резервом." : "Выключено: заказы менеджер переносит в Bazon сам."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5 text-sm">
+              <ol className="list-decimal pl-5 space-y-1">
+                <li>заказ на сайте создаёт в Bazon сделку с покупателем и резервом на 30 дней;</li>
+                <li>оплату и выдачу менеджер проводит в Bazon, сайт сам меняет статус заказа;</li>
+                <li>отмена на сайте отменяет сделку, отмена сделки в Bazon — заказ.</li>
+              </ol>
+              {openSales ? (
+                <p>
+                  Открытых сделок: {openSales}
+                  {attentionSales ? `, нужна ваша помощь: ${attentionSales}` : ""} ·{" "}
+                  <Link href="/admin/orders" className="text-[var(--color-accent)] hover:underline">
+                    Заказы
+                  </Link>
+                </p>
+              ) : null}
+              {mode === "READ_APPLY" ? (
+                <>
+                  <BazonTrialForm />
+                  {conn?.salesTrialAt ? <p className="text-[var(--foreground-muted)]">Последняя успешная проба: {fmt(conn.salesTrialAt)}</p> : null}
+                  <BazonSalesToggle enabled={Boolean(conn?.salesEnabled)} canEnable={Boolean(conn?.salesTrialAt)} />
+                </>
+              ) : null}
+            </CardContent>
+          </Card>
+        ) : null}
+
         <Card>
           <CardHeader>
-            <CardTitle>Продажи и заказ-наряды</CardTitle>
+            <CardTitle>Остаток и заказ-наряды</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
             <p>
@@ -190,7 +228,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
             </p>
             <ol className="list-decimal pl-5 space-y-1">
               <li>заказ на сайте или строка сметы бронирует деталь;</li>
-              <li>заказ отправлен или наряд закрыт — деталь попадает в список «Нужно списать в Bazon»;</li>
+              <li>заказ без сделки отправлен или наряд закрыт — деталь попадает в список «Нужно списать в Bazon»;</li>
               <li>вы проводите продажу в Bazon — сайт видит новый остаток и убирает деталь из списка.</li>
             </ol>
             <p className="text-[var(--foreground-muted)]">
@@ -319,7 +357,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
             <CardDescription>
               Отзывает токены и стирает логин и пароль. Товары, остатки и история остаются, а цены и количество
               дальше правятся на сайте, в карточке товара. Отданные детали, которые не успели списать в Bazon, спишутся у нас. Перед отключением
-              закройте наряды и заказы, продажа по которым уже внесена в Bazon, — иначе деталь спишется дважды. Фото на сайте
+              закройте наряды и заказы, продажа по которым уже внесена в Bazon, — иначе деталь спишется дважды.{openSales ? ` Сделок с сайта в Bazon сейчас открыто: ${openSales}. После отключения сайт перестанет за ними следить: закройте их в Bazon.` : ""} Фото на сайте
               показываются с серверов Bazon. Их копии раз в сутки сохраняются в наше хранилище, но показывать их
               сайт начнёт только после отдельного переключения: сделайте его до закрытия аккаунта Bazon.
             </CardDescription>
