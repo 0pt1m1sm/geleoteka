@@ -1,28 +1,26 @@
 import { NextResponse } from "next/server";
+import { replaceManualTrims } from "@/lib/parts/part-trims";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { duplicateNewPartWhere, newPartSku } from "@/lib/part-sku";
 import { SERVICE_ARTICLE_RE, extractModelCodes, isLatinOem, normalizeOem, oemKey } from "@/lib/part-reference";
 import { slugify } from "@/lib/slug";
-import { TENANT_KEY, defaultWarehouseId } from "@/lib/wms-host";
+import { isExternallyManaged, lockStockOwner, setOnHand } from "@/lib/stock/holds";
 import { resolveGenerationIds } from "@/lib/part-reference-lookup";
 
-/**
- * Resolves a CSV "compatible models" cell to a set of trim ids. Each token can
- * be either:
- *   "<Model> <GenerationCode>"  → one trim id (the generation's default).
- *   "<Model>"                   → one trim id per active generation under the
- *                                 model (each generation's default trim).
- * Unknown tokens are silently skipped — CSV import is non-interactive, so a
- * permissive parse beats hard-failing the row. The admin form rejects the same
- * shapes explicitly because it can show errors.
- */
-async function expandToTrimIds(values: string[]): Promise<string[]> {
-  const db = await tenantDb();
-  const out = new Set<string>();
-  if (values.length === 0) return [];
+interface TrimIdLookup {
+  byModel: Map<string, string[]>;
+  byPair: Map<string, string>;
+}
 
-  // Pre-load active models with generations and default trim ids.
+/**
+ * Pre-loads active models with generations and default trim ids once, as
+ * lookup maps: name → generations[], "name|code" → defaultTrimId. Hoisted out
+ * of the per-row loop so a large CSV doesn't re-fetch and re-walk the whole
+ * active vehicle catalog once per row.
+ */
+async function loadTrimIdLookup(): Promise<TrimIdLookup> {
+  const db = await tenantDb();
   const models = (await db.vehicleModel.findMany({
     where: { isActive: true },
     select: {
@@ -43,7 +41,6 @@ async function expandToTrimIds(values: string[]): Promise<string[]> {
     generations: Array<{ code: string; trims: Array<{ id: string }> }>;
   }>;
 
-  // Build lookup maps: name → generations[], "name|code" → defaultTrimId
   const byModel = new Map<string, string[]>();
   const byPair = new Map<string, string>();
   for (const m of models) {
@@ -56,6 +53,22 @@ async function expandToTrimIds(values: string[]): Promise<string[]> {
     }
     byModel.set(m.name, ids);
   }
+  return { byModel, byPair };
+}
+
+/**
+ * Resolves a CSV "compatible models" cell to a set of trim ids. Each token can
+ * be either:
+ *   "<Model> <GenerationCode>"  → one trim id (the generation's default).
+ *   "<Model>"                   → one trim id per active generation under the
+ *                                 model (each generation's default trim).
+ * Unknown tokens are silently skipped — CSV import is non-interactive, so a
+ * permissive parse beats hard-failing the row. The admin form rejects the same
+ * shapes explicitly because it can show errors.
+ */
+function expandToTrimIds(values: string[], lookup: TrimIdLookup): string[] {
+  const out = new Set<string>();
+  if (values.length === 0) return [];
 
   for (const raw of values) {
     const trimmed = raw.trim();
@@ -64,11 +77,11 @@ async function expandToTrimIds(values: string[]): Promise<string[]> {
       const lastSpace = trimmed.lastIndexOf(" ");
       const modelName = trimmed.slice(0, lastSpace).trim();
       const genCode = trimmed.slice(lastSpace + 1).trim();
-      const id = byPair.get(`${modelName}|${genCode}`);
+      const id = lookup.byPair.get(`${modelName}|${genCode}`);
       if (id) out.add(id);
       continue;
     }
-    const ids = byModel.get(trimmed);
+    const ids = lookup.byModel.get(trimmed);
     if (ids) for (const id of ids) out.add(id);
   }
   return Array.from(out);
@@ -117,6 +130,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   const catNameById = new Map(
     (categories as Array<Record<string, unknown>>).map((c) => [c.id as string, c.name as string]),
   );
+  const trimIdLookup = await loadTrimIdLookup();
 
   for (let i = 0; i < dataLines.length; i++) {
     const lineNum = i + 2; // 1-indexed, skip header
@@ -152,8 +166,9 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     const isOEM = oemStr === "1";
     const categoryId = categorySlug ? (catMap.get(categorySlug) ?? null) : null;
-    const trimIds = await expandToTrimIds(
+    const trimIds = expandToTrimIds(
       modelsStr ? modelsStr.split(",").map((m) => m.trim()).filter(Boolean) : [],
+      trimIdLookup,
     );
     const slug = slugify(`${article}-${name}`).slice(0, 80);
 
@@ -180,47 +195,33 @@ export async function POST(request: Request): Promise<NextResponse> {
 
       if (existing) {
         await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
+          // Цену и остаток товара Bazon ведёт Bazon — прайс их не меняет.
+          await lockStockOwner(tx);
+          const inBazon = await isExternallyManaged(tx, existing.id);
           await tx.part.update({
             where: { id: existing.id },
-            data: { name, description: description || null, price, isOEM, categoryId },
+            data: { name, description: description || null, isOEM, categoryId, ...(inBazon ? {} : { price }) },
           });
-          // CSV import is an authoritative stock load — set the StockItem on-hand directly.
-          await tx.stockItem.upsert({
-            where: { partId_warehouseId: { partId: existing.id, warehouseId: await defaultWarehouseId(tx) } },
-            update: { quantity },
-            create: { partId: existing.id, quantity, tenantKey: TENANT_KEY, warehouseId: await defaultWarehouseId(tx) },
-          });
-          await tx.partTrim.deleteMany({ where: { partId: existing.id } });
-          if (trimIds.length > 0) {
-            await tx.partTrim.createMany({
-              data: trimIds.map((trimId) => ({ partId: existing.id, trimId })),
-              skipDuplicates: true,
-            });
-          }
+          if (!inBazon) await setOnHand(tx, existing.id, quantity);
+          // Только ручные связи: совместимость по донору пересчитывается сама.
+          await replaceManualTrims(tx, existing.id, trimIds);
         });
         updated++;
       } else {
-        // Create the part and its StockItem atomically — otherwise a failure
-        // after part.create leaves a part with no stock row.
-        await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
-          const created_ = (await tx.part.create({
-            data: {
-              slug,
-              article,
-              sku,
-              name,
-              description: description || null,
-              price,
-              isOEM,
-              categoryId,
-              photos: [],
-              partTrims: { create: trimIds.map((trimId) => ({ trimId })) },
-            },
-            select: { id: true },
-          })) as { id: string };
-          await tx.stockItem.create({
-            data: { partId: created_.id, quantity, tenantKey: TENANT_KEY, warehouseId: await defaultWarehouseId(tx) },
-          });
+        await db.part.create({
+          data: {
+            slug,
+            article,
+            sku,
+            name,
+            description: description || null,
+            price,
+            isOEM,
+            onHand: quantity,
+            categoryId,
+            photos: [],
+            partTrims: { create: trimIds.map((trimId) => ({ trimId })) },
+          },
         });
         created++;
       }

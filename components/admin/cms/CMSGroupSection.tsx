@@ -61,7 +61,9 @@ function readImage(values: CMSCurrentValues, key: CMSKey): string {
   if (def.type !== "image") return "";
   const row = values.byKey.get(key);
   const url = row?.content.url;
-  if (typeof url === "string" && url.length > 0) return url;
+  // Пустая строка — тоже сохранённое значение (сайт покажет стандартное фото).
+  // Подставь здесь стандартное — и очищенное поле вечно «Не сохранено».
+  if (typeof url === "string") return url;
   return def.defaultValue;
 }
 
@@ -115,6 +117,7 @@ function SectionFields({ keys, values }: SectionFieldsProps): React.ReactElement
               label={def.label}
               fields={def.fields}
               initial={readList(values, key)}
+              helperText={"helperText" in def ? def.helperText : undefined}
             />
           );
         })}

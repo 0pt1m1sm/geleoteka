@@ -5,10 +5,10 @@ import {
   useCallback,
   useContext,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
+import { createSaveRegistry, type Saver, type SaveResult } from "./save-registry";
 
 /**
  * Coordinates per-section "Save all" semantics for the CMS admin page.
@@ -23,18 +23,12 @@ import {
  * provider.
  */
 
-export interface SaveResult {
-  ok: boolean;
-  error?: string;
-  /** True only when the editor is dirty AND save was needed. */
-  saved: boolean;
-}
-
-type Saver = () => Promise<SaveResult>;
+export type { SaveResult };
 
 interface RegisterContextValue {
   registerSaver: (key: string, saver: Saver) => () => void;
-  reportDirty: (key: string, dirty: boolean) => void;
+  /** Вернуть результат из эффекта: он снимает отметку при размонтировании. */
+  reportDirty: (key: string, dirty: boolean) => () => void;
 }
 
 interface StatusContextValue {
@@ -59,36 +53,34 @@ export function useCMSSectionStatus(): StatusContextValue {
 }
 
 export function CMSSaveSectionProvider({ children }: { children: ReactNode }): React.ReactElement {
-  const saversRef = useRef<Map<string, Saver>>(new Map());
-  const dirtyRef = useRef<Map<string, boolean>>(new Map());
+  const [registry] = useState(createSaveRegistry);
   const [dirty, setDirty] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedCount, setSavedCount] = useState<number | null>(null);
 
-  const registerSaver = useCallback((key: string, saver: Saver): (() => void) => {
-    saversRef.current.set(key, saver);
+  const reportDirty = useCallback((key: string, isDirty: boolean): (() => void) => {
+    const unmark = registry.markDirty(key, isDirty);
+    setDirty(registry.dirtyCount());
+    // Итог прошлого сохранения сбрасывает только новая правка. Поле, ставшее
+    // чистым, — следствие самого сохранения: сбрось он итог, «Сохранено» и
+    // ошибка соседнего поля исчезали бы сразу после появления.
+    if (isDirty) {
+      setSavedCount(null);
+      setError(null);
+    }
     return () => {
-      saversRef.current.delete(key);
-      dirtyRef.current.delete(key);
-      setDirty(Array.from(dirtyRef.current.values()).filter(Boolean).length);
+      unmark();
+      setDirty(registry.dirtyCount());
     };
-  }, []);
-
-  const reportDirty = useCallback((key: string, isDirty: boolean): void => {
-    dirtyRef.current.set(key, isDirty);
-    setDirty(Array.from(dirtyRef.current.values()).filter(Boolean).length);
-    setSavedCount(null);
-    setError(null);
-  }, []);
+  }, [registry]);
 
   const saveAll = useCallback((): void => {
     setSaving(true);
     setError(null);
     setSavedCount(null);
     void (async () => {
-      const entries = Array.from(saversRef.current.entries());
-      const results = await Promise.all(entries.map(async ([key, saver]) => {
+      const results = await Promise.all(registry.savers().map(async ([key, saver]) => {
         try {
           return { key, ...(await saver()) };
         } catch (e) {
@@ -104,11 +96,11 @@ export function CMSSaveSectionProvider({ children }: { children: ReactNode }): R
       }
       setSavedCount(saves);
     })();
-  }, []);
+  }, [registry]);
 
   const registerContextValue = useMemo(
-    () => ({ registerSaver, reportDirty }),
-    [registerSaver, reportDirty],
+    () => ({ registerSaver: registry.registerSaver, reportDirty }),
+    [registry, reportDirty],
   );
   const statusContextValue = useMemo(
     () => ({ saving, error, savedCount, dirty, saveAll }),

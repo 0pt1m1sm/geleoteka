@@ -18,8 +18,8 @@ import {
 describe("permissionForPath", () => {
   it("maps each admin section to its permission", () => {
     expect(permissionForPath("/admin")).toBe("dashboard.view");
-    expect(permissionForPath("/admin/warehouse")).toBe("warehouse.manage");
-    expect(permissionForPath("/admin/warehouse/receiving")).toBe("warehouse.manage");
+    expect(permissionForPath("/admin/parts")).toBe("parts.manage");
+    expect(permissionForPath("/admin/suppliers/orders")).toBe("parts.manage");
     expect(permissionForPath("/admin/crm/deals")).toBe("crm.manage");
     expect(permissionForPath("/admin/customers/abc123")).toBe("crm.manage");
     expect(permissionForPath("/admin/roles")).toBe("roles.manage");
@@ -30,10 +30,10 @@ describe("permissionForPath", () => {
     );
   });
 
-  // A plain startsWith would hand /admin/warehouse-reports to the warehouse
-  // worker; the boundary check is the whole point.
+  // A plain startsWith would hand /admin/parts-reports to whoever may open
+  // parts; the boundary check is the whole point.
   it("matches on segment boundaries, not string prefixes", () => {
-    expect(permissionForPath("/admin/warehouse-reports")).toBe("dashboard.view");
+    expect(permissionForPath("/admin/parts-reports")).toBe("dashboard.view");
   });
 
   it("fails closed on an unmapped admin path", () => {
@@ -62,11 +62,14 @@ describe("catalogue", () => {
 });
 
 describe("defaults reproduce the access that was hardcoded", () => {
-  it("keeps the warehouse worker on the warehouse alone", () => {
-    const granted = new Set<string>(ROLE_DEFAULTS.WAREHOUSE_WORKER);
-    expect(granted.has("warehouse.manage")).toBe(true);
-    expect(granted.has("crm.manage")).toBe(false);
-    expect(granted.has("dashboard.view")).toBe(false);
+  // Складских экранов больше нет: роль осталась у людей, но ничего не открывает,
+  // пока администратор не даст ей права.
+  it("gives the warehouse worker nothing by default", () => {
+    expect(ROLE_DEFAULTS.WAREHOUSE_WORKER).toEqual([]);
+  });
+
+  it("ignores a stored decision about the removed warehouse section", () => {
+    expect(resolveRolePermissions("WAREHOUSE_WORKER", [{ permission: "warehouse.manage", allowed: true }]).size).toBe(0);
   });
 
   it("keeps settings, content and roles away from the manager", () => {
@@ -106,10 +109,9 @@ describe("filterNavForPermissions", () => {
     expect(filterNavForPermissions(adminNav, null)).toHaveLength(adminNav.length);
   });
 
-  it("leaves a warehouse worker the warehouse and nothing else", () => {
-    const nav = filterNavForPermissions(adminNav, new Set(["warehouse.manage"]));
-    const hrefs = nav.flatMap((e) => (e.kind === "link" ? [e.href] : e.items.map((i) => i.href)));
-    expect(hrefs).toEqual(["/admin/warehouse"]);
+  it("has no warehouse section left", () => {
+    const hrefs = adminNav.flatMap((e) => (e.kind === "link" ? [e.href] : e.items.map((i) => i.href)));
+    expect(hrefs.filter((h) => h.startsWith("/admin/warehouse"))).toEqual([]);
   });
 
   it("drops a group once every item in it is denied", () => {
@@ -157,6 +159,9 @@ describe("filterNavForPermissions", () => {
       settings?.kind === "group" && settings.items.map((item) => item.href),
     ).toEqual([
       "/admin/settings/integrations",
+      "/admin/settings/bazon",
+      "/admin/settings/product-card",
+      "/admin/settings/donor-vehicles",
       "/admin/settings/inbound-log",
     ]);
   });

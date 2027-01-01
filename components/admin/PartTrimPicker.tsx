@@ -10,6 +10,8 @@ interface Props {
   initial: string[];
   /** Models with trims; pass `getActiveModelsWithTrims()` from server. */
   models: VehicleModel[];
+  /** Совместимость уже есть помимо ручной (по донору) — предупреждать не о чем. */
+  hasOtherFitment?: boolean;
 }
 
 /**
@@ -24,7 +26,7 @@ interface Props {
  * specific trim clears the "Все варианты" selection. Across generations the
  * sets are independent.
  */
-export function PartTrimPicker({ name, initial, models }: Props): React.ReactElement {
+export function PartTrimPicker({ name, initial, models, hasOtherFitment = false }: Props): React.ReactElement {
   const [selected, setSelected] = useState<Set<string>>(() => new Set(initial));
 
   const flatGenerations = useMemo(() => {
@@ -78,7 +80,7 @@ export function PartTrimPicker({ name, initial, models }: Props): React.ReactEle
       <input type="hidden" name={name} value={selectedJson} />
       <p className="text-xs text-[var(--foreground-muted)]">
         Выбрано вариантов: <span className="font-medium text-[var(--foreground)]">{totalSelected}</span>
-        {totalSelected === 0 && (
+        {totalSelected === 0 && !hasOtherFitment && (
           <span className="ml-2 text-[var(--color-warning)]">
             ⚠ Запчасть не будет видна по фильтру модели
           </span>

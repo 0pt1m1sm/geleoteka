@@ -40,4 +40,10 @@ export async function register(): Promise<void> {
       await runSeoSnapshotTick();
     },
   });
+
+  // Синхронизация каталога и остатков Bazon — свой цикл: проход по каталогу
+  // идёт минуты и не должен задерживать Telegram и рассылку. Пока подключение
+  // не включено в админке, цикл только раз в минуту смотрит на его статус.
+  const { startBazonWorker } = await import("@/lib/integrations/bazon/runtime");
+  startBazonWorker();
 }

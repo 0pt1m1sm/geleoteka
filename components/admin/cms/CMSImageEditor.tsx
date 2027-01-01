@@ -52,7 +52,7 @@ export function CMSImageEditor({
 
   useEffect(() => {
     if (!section) return;
-    section.reportDirty(schemaKey, dirty);
+    return section.reportDirty(schemaKey, dirty);
   }, [section, schemaKey, dirty]);
 
   async function uploadFile(file: File): Promise<void> {

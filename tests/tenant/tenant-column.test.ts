@@ -34,6 +34,27 @@ const hasTenantId = (body: string): boolean => /^\s+tenantId\s/m.test(body);
  */
 const tenantInPrimaryKey = (body: string): boolean => /@@id\(\[tenantId[,\]]/.test(body);
 
+/**
+ * Таблицы, заведённые уже мультиарендными: колонка арендатора у них
+ * обязательная с первого дня (NOT NULL, RLS и составные ключи — в их
+ * собственной миграции), фазы expand у них не было и не будет. Список явный:
+ * новая таблица попадает сюда решением, а не по умолчанию.
+ */
+const BORN_MULTI_TENANT = new Set([
+  "TenantCounter",
+  // Интеграции (миграция 20261221120000_bazon_integration).
+  "IntegrationConnection",
+  "ExternalLink",
+  "IntegrationIssue",
+  "IntegrationRun",
+  // Конфигурация карточки товара (миграция 20261222090000_product_card_config).
+  "ProductCardConfig",
+  // Правила доноров → справочник кузовов (миграция 20261222120000_donor_vehicle_rules).
+  "DonorVehicleRule",
+  // Брони деталей (миграция 20270101120000_stock_without_wms).
+  "PartHold",
+]);
+
 describe("колонка арендатора в схеме", () => {
   const blocks = modelBlocks();
 
@@ -70,7 +91,8 @@ describe("колонка арендатора в схеме", () => {
     // таблицу — на общей базе это чужие строки в буфере и лишняя нагрузка.
     const unindexed = [...blocks.entries()]
       .filter(([, body]) => hasTenantId(body) && !tenantInPrimaryKey(body))
-      .filter(([, body]) => !/@@index\(\[tenantId\]\)/.test(body))
+      // Уникальный ключ по арендатору (одна строка на арендатора) — тоже индекс.
+      .filter(([, body]) => !/@@index\(\[tenantId\]\)/.test(body) && !/^\s+tenantId\s+String\??\s+@unique\b/m.test(body))
       .map(([name]) => name);
     expect(unindexed, `без индекса: ${unindexed.join(", ")}`).toEqual([]);
   });
@@ -79,7 +101,7 @@ describe("колонка арендатора в схеме", () => {
     // Обязательной она станет, когда все записи будут проставлять её явно.
     // Сделать её NOT NULL сейчас значит уронить прод на первой же записи.
     const required = [...blocks.entries()]
-      .filter(([, body]) => /^\s+tenantId\s+String\s/m.test(body) && !tenantInPrimaryKey(body))
+      .filter(([name, body]) => /^\s+tenantId\s+String\s/m.test(body) && !tenantInPrimaryKey(body) && !BORN_MULTI_TENANT.has(name))
       .map(([name]) => name);
     expect(required, `уже обязательные: ${required.join(", ")}`).toEqual([]);
   });
@@ -109,9 +131,8 @@ describe("миграция колонки арендатора", () => {
   it("трогает таблицу каждой корневой модели — под её настоящим именем", () => {
     // Таблицы, заведённые уже мультиарендными, эта миграция не касается: у них
     // колонка появилась вместе с самой таблицей, в их собственной миграции.
-    const bornMultiTenant = new Set(["TenantCounter"]);
     const missed = Object.entries(MODEL_CLASSIFICATION)
-      .filter(([name, e]) => e.kind === "TENANT" && !bornMultiTenant.has(name))
+      .filter(([name, e]) => e.kind === "TENANT" && !BORN_MULTI_TENANT.has(name))
       .map(([name]) => ({ model: name, table: tableNameOf(name) }))
       .filter(({ table }) => !migration.includes(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "tenantId"`))
       .map(({ model, table }) => `${model} (таблица ${table})`);
@@ -122,10 +143,13 @@ describe("миграция колонки арендатора", () => {
     // Ради этого ключа всё и делалось: одна колонка — пометка, которую код
     // может проставить неверно; ключ (родитель + арендатор) делает привязку к
     // чужому родителю невозможной на уровне базы.
-    const children = readFileSync(
-      join(process.cwd(), "prisma/migrations/20260902040000_tenant_id_on_children/migration.sql"),
-      "utf8",
-    );
+    const children = [
+      "20260902040000_tenant_id_on_children",
+      // Дочерние таблицы, заведённые уже мультиарендными, — в своих миграциях.
+      "20270101120000_stock_without_wms",
+    ]
+      .map((name) => readFileSync(join(process.cwd(), `prisma/migrations/${name}/migration.sql`), "utf8"))
+      .join("\n");
     const missed = Object.entries(MODEL_CLASSIFICATION)
       .filter(([, e]) => e.kind === "TENANT_CHILD")
       .map(([name]) => ({ model: name, table: tableNameOf(name) }))

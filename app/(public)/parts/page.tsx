@@ -8,8 +8,11 @@ import { formatPrice } from "@/lib/utils";
 import { getActiveModelsWithTrims } from "@/lib/vehicle-catalog";
 import { MyCarPicker } from "@/components/parts/MyCarPicker";
 import { MyCarStrip } from "@/components/parts/MyCarStrip";
+import { buildCarFilter } from "@/lib/parts/car-filter";
+import { CATALOG_ORDER_BY } from "@/lib/parts/catalog-order";
 import { PartsFilterSidebar, PartsFilterChips } from "@/components/parts/PartsFilterSidebar";
 import { PartsSearchBox } from "@/components/parts/PartsSearchBox";
+import { CatalogReturnTracker } from "@/components/parts/CatalogReturnTracker";
 import { Pagination } from "@/components/ui";
 import { pageSeo } from "@/lib/seo";
 import { getCMSText } from "@/lib/cms";
@@ -56,7 +59,6 @@ export default async function PartsPage({ searchParams }: Props) {
   const generation = params.generation || "";
   const trimParam = params.trim || "";
   const showAll = params.showAll === "1";
-  const hasCarFilter = Boolean(model && generation && !showAll);
   const requestedPage = Math.max(1, parseInt(params.page ?? "1", 10) || 1);
 
   const [categories, models, partsTitle, partsSubtitle] = await Promise.all([
@@ -79,29 +81,15 @@ export default async function PartsPage({ searchParams }: Props) {
     ];
   }
 
-  if (hasCarFilter) {
-    // Resolve the picked generation by walking the in-memory catalog (already cached
-    // for this request) — saves a roundtrip and keeps the filter shape compact.
-    const pickedModel = models.find((m) => m.name === model);
-    const pickedGeneration = pickedModel?.generations.find((g) => g.code === generation);
-    if (pickedGeneration) {
-      const defaultTrimId = pickedGeneration.defaultTrimId;
-      const specificTrim = trimParam
-        ? pickedGeneration.trims?.find((t) => t.id === trimParam)
-        : undefined;
-      if (specificTrim && defaultTrimId) {
-        // Specific trim picked: match parts tagged with this trim OR the
-        // generation's default trim (which represents "fits all variants").
-        where.partTrims = {
-          some: { trimId: { in: [specificTrim.id, defaultTrimId] } },
-        };
-      } else {
-        // Generation-level filter ("Не уверен" or unknown trim id): include any
-        // PartTrim whose trim belongs to this generation.
-        where.partTrims = { some: { trim: { generationId: pickedGeneration.id } } };
-      }
-    }
-  }
+  // Фильтр по машине: поколение/комплектация или вся модель («Показать все
+  // запчасти для C-Class»). Каталог уже загружен для подборщика.
+  const carFilter = buildCarFilter(
+    { model, generation, trim: trimParam, showAll },
+    models,
+  );
+  const carScope = carFilter.scope;
+  const hasCarFilter = carScope.kind !== "none";
+  if (carFilter.partTrims) where.partTrims = carFilter.partTrims;
 
   if (categorySlug) {
     // Already loaded above for the sidebar — resolve from memory instead of a
@@ -117,10 +105,10 @@ export default async function PartsPage({ searchParams }: Props) {
   if (condParam === "NEW" || condParam === "USED" || condParam === "REFURBISHED") {
     where.condition = condParam;
   }
-  // In-stock = on-hand > 0 (StockItem.quantity). Available (− reserved) needs a
+  // In-stock = on-hand > 0 (Part.onHand). Available (− reserved) needs a
   // column-to-column compare Prisma can't express in a where, so the storefront
   // filter uses on-hand; reservations are an internal concept.
-  if (inStockOnly) where.stockItems = { some: { quantity: { gt: 0 } } };
+  if (inStockOnly) where.onHand = { gt: 0 };
 
   if (minPrice !== null || maxPrice !== null) {
     const priceFilter: Record<string, number> = {};
@@ -147,9 +135,9 @@ export default async function PartsPage({ searchParams }: Props) {
       price: true,
       compareAtPrice: true,
       category: { select: { name: true, slug: true } },
-      stockItems: { select: { quantity: true } },
+      onHand: true,
     },
-    orderBy: { name: "asc" },
+    orderBy: [...CATALOG_ORDER_BY],
     take: PAGE_SIZE,
     skip,
   });
@@ -179,13 +167,14 @@ export default async function PartsPage({ searchParams }: Props) {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
+      <CatalogReturnTracker />
       <div className="text-center mb-8">
         <h1 className="text-display text-4xl font-bold mb-2">{partsTitle}</h1>
         <p className="text-[var(--foreground-muted)]">{partsSubtitle}</p>
       </div>
 
-      <MyCarStrip models={models} />
-      {!hasCarFilter && !showAll ? <MyCarPicker models={models} /> : null}
+      <MyCarStrip models={models} scope={carScope} />
+      {!hasCarFilter ? <MyCarPicker models={models} /> : null}
 
       {/* Mobile-first stack: filter button + main content stack vertically below lg.
           Above lg the sidebar sits to the left of main. */}
@@ -201,7 +190,7 @@ export default async function PartsPage({ searchParams }: Props) {
               Найдено: {totalCount}
               {totalPages > 1 ? ` · стр. ${currentPage} из ${totalPages}` : null}
             </span>
-            {showAll && (
+            {showAll && !hasCarFilter && (
               <span className="badge badge-silver text-xs">Показаны все запчасти</span>
             )}
           </div>
@@ -209,9 +198,11 @@ export default async function PartsPage({ searchParams }: Props) {
           {totalCount === 0 ? (
             <div className="card text-center py-12">
               <p className="text-[var(--foreground-muted)] mb-4">
-                {hasCarFilter
-                  ? "Под ваш автомобиль нет деталей в этой категории."
-                  : "Ничего не найдено"}
+                {carScope.kind === "model"
+                  ? "Для этой модели пока нет подходящих деталей."
+                  : hasCarFilter
+                    ? "Под ваш автомобиль нет деталей в этой категории."
+                    : "Ничего не найдено"}
               </p>
               {hasCarFilter && (
                 <div className="flex flex-col sm:flex-row gap-3 justify-center">
@@ -305,12 +296,12 @@ export default async function PartsPage({ searchParams }: Props) {
                       </div>
                       <span
                         className={`text-xs ${
-                          (((part.stockItems as Array<{ quantity: number }>)[0]?.quantity ?? 0) > 0)
+                          ((part.onHand as number) > 0)
                             ? "text-[var(--color-success)]"
                             : "text-[var(--foreground-muted)]"
                         }`}
                       >
-                        {(((part.stockItems as Array<{ quantity: number }>)[0]?.quantity ?? 0) > 0) ? "В наличии" : "Под заказ"}
+                        {((part.onHand as number) > 0) ? "В наличии" : "Под заказ"}
                       </span>
                     </div>
                   </Link>

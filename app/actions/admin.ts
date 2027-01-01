@@ -5,15 +5,15 @@ import { requireRole } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { REPAIR_ORDER_STATUS_LABELS } from "@/lib/utils";
-import { consumeApprovedEstimateParts } from "@/lib/fulfillment/consume-parts";
-import { actorId } from "@/lib/wms-host";
+import { issueApprovedEstimateParts, type IssuedExternally } from "@/lib/stock/holds";
 import { parseDatetimeLocalInput } from "@/lib/timezone";
 import { applyReschedule, type ReschedulePort } from "@/lib/scheduling/reschedule";
+import { deleteOrphanImages } from "@/lib/uploads";
 
 export async function updateRepairOrderStatus(
   repairOrderId: string,
   newStatus: string
-): Promise<void> {
+): Promise<{ writeOffInBazon: string[] }> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
   const session = await requireRole(["ADMIN", "MANAGER"]);
@@ -23,8 +23,7 @@ export async function updateRepairOrderStatus(
     updateData.completedAt = new Date();
   }
 
-  // Detect the entry into COMPLETED so parts are consumed exactly once
-  // (recordMovement's idempotency key also guards a re-fire).
+  // Детали уходят при закрытии наряда; повторное закрытие ничего не отдаёт.
   const prior = (await db.repairOrder.findUnique({
     where: { id: repairOrderId },
     select: { status: true, dealId: true },
@@ -32,14 +31,16 @@ export async function updateRepairOrderStatus(
   const enteringCompleted =
     newStatus === "COMPLETED" && prior !== null && prior.status !== "COMPLETED";
 
+  // Детали с остатком в Bazon: у нас не списаны, списать должен человек там.
+  let issued: IssuedExternally[] = [];
   await db.$transaction(async (tx) => {
     await tx.repairOrder.update({ where: { id: repairOrderId }, data: updateData });
     if (enteringCompleted && prior) {
-      await consumeApprovedEstimateParts(tx, {
+      issued = await issueApprovedEstimateParts(tx, {
         dealId: prior.dealId,
-        sourceType: "RepairOrder",
-        sourceId: repairOrderId,
-        actorId: actorId(session),
+        documentType: "RepairOrder",
+        documentId: repairOrderId,
+        actorId: session.id,
       });
     }
   });
@@ -86,6 +87,13 @@ export async function updateRepairOrderStatus(
       console.error("[status-change sms]", err);
     }
   }
+
+  if (!issued.length) return { writeOffInBazon: [] };
+  const parts = (await db.part.findMany({
+    where: { id: { in: issued.map((i) => i.partId) } },
+    select: { name: true },
+  })) as Array<{ name: string }>;
+  return { writeOffInBazon: parts.map((p) => p.name) };
 }
 
 export async function deleteRepairOrder(repairOrderId: string): Promise<void> {
@@ -93,8 +101,19 @@ export async function deleteRepairOrder(repairOrderId: string): Promise<void> {
   const db = await tenantDb();
   await requireRole(["ADMIN"]);
 
-  await db.repairOrder.delete({
-    where: { id: repairOrderId },
+  // RepairOrderPhoto rows cascade-delete at the DB level when the RepairOrder
+  // goes, bypassing app code — so their UploadedImage bytes must be freed here,
+  // same ref-counted cleanup as the Part/Vehicle photo-editing paths.
+  const photos = (await db.repairOrderPhoto.findMany({
+    where: { repairOrderId },
+    select: { url: true },
+  })) as { url: string }[];
+
+  await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
+    await tx.repairOrder.delete({ where: { id: repairOrderId } });
+    if (photos.length > 0) {
+      await deleteOrphanImages(photos.map((p) => p.url), tx);
+    }
   });
 }
 

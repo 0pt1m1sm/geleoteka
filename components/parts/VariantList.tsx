@@ -1,16 +1,16 @@
 import Link from "next/link";
+import { availableStock, type StockFields } from "@/lib/stock/available";
 import { formatPrice } from "@/lib/utils";
 import { LinkPending } from "@/components/shared/LinkPending";
 
 /** Вариант детали в том виде, в каком его показывает список. */
-export interface VariantForList {
+export interface VariantForList extends StockFields {
   id: string;
   sku: string;
   price: number;
   condition: "NEW" | "USED" | "REFURBISHED";
   conditionNote: string | null;
   originNote: string | null;
-  stockItems: Array<{ quantity: number; reserved?: number }>;
 }
 
 export const CONDITION_LABEL: Record<VariantForList["condition"], string> = {
@@ -22,18 +22,14 @@ export const CONDITION_LABEL: Record<VariantForList["condition"], string> = {
 /**
  * Доступное к покупке количество.
  *
- * Для НЕ-НОВОЙ детали вычитается резерв: экземпляр в одном лице, удержанный
+ * Для НЕ-НОВОЙ детали вычитаются брони: экземпляр в одном лице, удержанный
  * открытой сметой, купить нельзя, и показывать его как «в наличии» — значит
  * рекламировать недоступное всё время жизни сметы (решение Р8). Для нового
- * товара показ остаётся по остатку: он пополняем, и вычитать резерв там
+ * товара показ остаётся по остатку: он пополняем, и вычитать брони там
  * означало бы пугать покупателя дефицитом, которого нет.
  */
 export function availableQty(v: VariantForList): number {
-  const si = v.stockItems[0];
-  if (!si) return 0;
-  const onHand = si.quantity;
-  if (v.condition === "NEW") return onHand;
-  return Math.max(0, onHand - (si.reserved ?? 0));
+  return v.condition === "NEW" ? v.onHand : availableStock(v);
 }
 
 /**
@@ -82,9 +78,16 @@ export function VariantList({
                       </span>
                     )}
                   </div>
-                  {v.conditionNote && <p className="mt-2 text-sm">{v.conditionNote}</p>}
+                  {/* С подписями: без них короткие значения из учёта («80»,
+                      «Mercedes G») читались как обрывки текста. */}
+                  {v.conditionNote && (
+                    <p className="mt-2 text-sm">
+                      <span className="text-[var(--foreground-muted)]">Состояние: </span>
+                      {v.conditionNote}
+                    </p>
+                  )}
                   {v.originNote && (
-                    <p className="mt-1 text-xs text-[var(--foreground-muted)]">{v.originNote}</p>
+                    <p className="mt-1 text-xs text-[var(--foreground-muted)]">Происхождение: {v.originNote}</p>
                   )}
                   <p className="mt-2 text-xs text-[var(--foreground-muted)]">
                     {qty > 0

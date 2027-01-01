@@ -121,6 +121,7 @@ export const MODEL_CLASSIFICATION: Readonly<Record<string, ModelClassification>>
   PartOrderItem: C("PartShipment"),
   SupplierOrderItem: C("SupplierOrder"),
   PartTrim: C("Part", "связка товара с комплектацией: сам товар принадлежит сервису"),
+  PartHold: C("Part", "бронь без товара не существует"),
   StockItem: C("Warehouse"),
   StockMovement: C("StockItem"),
   StockBin: C("Warehouse"),
@@ -129,6 +130,14 @@ export const MODEL_CLASSIFICATION: Readonly<Record<string, ModelClassification>>
   StockCountLine: C("StockCountSession"),
   StaffNotificationReceipt: C("StaffNotificationEvent"),
   StaffNotificationDelivery: C("StaffNotificationEvent"),
+
+  // ── Интеграции с внешними учётными системами ───────────────────────────────
+  ProductCardConfig: T("какие характеристики видит покупатель в карточке товара — витрина у каждого своя"),
+  DonorVehicleRule: T("как доноры из учётной системы сервиса ложатся на справочник кузовов — правила у каждого свои"),
+  IntegrationConnection: T("подключение сервиса к своему аккаунту внешней системы; секреты — его"),
+  ExternalLink: T("связи своих записей с внешней системой; при сомнении TENANT, а не наследование"),
+  IntegrationIssue: T(),
+  IntegrationRun: T(),
 };
 
 export interface ClassificationProblem {

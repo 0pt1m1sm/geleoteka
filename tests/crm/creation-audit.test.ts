@@ -22,11 +22,11 @@ vi.mock("@/lib/crm/public", () => ({
 vi.mock("@/lib/crm/public/create-deal", () => ({
   createDeal: (...args: unknown[]) => createDeal(...args),
 }));
-vi.mock("@/lib/fulfillment/reservations", () => ({
-  releasePartLinesForEstimate: vi.fn(),
-  reservePartLinesForEstimate: vi.fn(),
+vi.mock("@/lib/stock/holds", () => ({
+  releaseDeals: vi.fn(),
+  releaseEstimateParts: vi.fn(),
+  holdEstimateParts: vi.fn(),
 }));
-vi.mock("@/lib/wms-host", () => ({ actorId: vi.fn() }));
 
 const userFindUnique = vi.fn();
 const vehicleFindUnique = vi.fn();

@@ -2,9 +2,7 @@
 
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { requireRole } from "@/lib/auth";
-import { consumeApprovedEstimateParts } from "@/lib/fulfillment/consume-parts";
-import { isFullyPacked } from "@/lib/warehouse/pack";
-import { actorId } from "@/lib/wms-host";
+import { dispatchOrder, releaseOrder } from "@/lib/stock/holds";
 
 const DISPATCHED = new Set(["SHIPPED", "COMPLETED"]);
 const PART_ORDER_STATUSES: ReadonlyArray<string> = ["PROCESSING", "SHIPPED", "COMPLETED", "CANCELLED"];
@@ -21,8 +19,8 @@ export async function updatePartOrderStatus(
   const db = await tenantDb();
   const session = await requireRole(["ADMIN", "MANAGER"]);
 
-  // Consume parts when a shipment first enters a dispatched state. Retail orders
-  // (DRAFT estimate) consumed at sale time → no APPROVED estimate → safe no-op.
+  // Детали уходят, когда заказ впервые отправлен: до этого они только
+  // забронированы (lib/stock/holds.ts).
   const prior = (await db.partShipment.findUnique({
     where: { id: orderId },
     select: { status: true, dealId: true, userId: true },
@@ -36,33 +34,20 @@ export async function updatePartOrderStatus(
     !DISPATCHED.has(prior.status) &&
     prior.status !== "CANCELLED";
 
-  // Skip re-consuming on dispatch ONLY when the order is FULLY fulfilled already
-  // — retail sales consume at create time (source orderId:partId), and Phase 4b
-  // packing consumes each picked CRM line (source orderId:estimateLineId). A
-  // coarse "any CONSUMPTION movement exists" guard would wrongly skip the dispatch
-  // top-up for a PARTIALLY-packed CRM order, leaving its remaining lines
-  // un-consumed while marking it shipped. isFullyPacked is line-precise (unified:
-  // retail by partId, CRM by estimate-line id), so a partially-packed order still
-  // tops up its remaining APPROVED-estimate lines here. Each already-consumed line
-  // is an idempotent per-line no-op (consumeStock → recordMovement's
-  // (tenant, source, reason) unique index), which is the real correctness backstop.
-  const fullyConsumed = enteringDispatched && (await isFullyPacked(db, orderId));
-
   await db.$transaction(async (tx) => {
+    // Каждая бронь отдаётся один раз, повтор безопасен.
+    if (enteringDispatched && prior) {
+      await dispatchOrder(tx, { orderId, dealId: prior.dealId, actorId: session.id });
+    }
+    if (prior && newStatus === "CANCELLED") {
+      await releaseOrder(tx, orderId);
+    }
     await tx.partShipment.update({
       where: { id: orderId },
       data: {
         status: newStatus as "PROCESSING" | "SHIPPED" | "COMPLETED" | "CANCELLED",
       },
     });
-    if (enteringDispatched && !fullyConsumed && prior) {
-      await consumeApprovedEstimateParts(tx, {
-        dealId: prior.dealId,
-        sourceType: "PartShipment",
-        sourceId: orderId,
-        actorId: actorId(session),
-      });
-    }
   });
 
   // Notify customer if order has an associated user

@@ -13,6 +13,7 @@ interface CMSListEditorProps {
   label: string;
   fields: readonly CMSListField[];
   initial: Array<Record<string, string>>;
+  helperText?: string;
 }
 
 function emptyRowFor(fields: readonly CMSListField[]): Record<string, string> {
@@ -48,6 +49,7 @@ export function CMSListEditor({
   label,
   fields,
   initial,
+  helperText,
 }: CMSListEditorProps): React.ReactElement {
   const [rows, setRows] = useState<Array<Record<string, string>>>(
     () => initial.map((r) => ({ ...r })),
@@ -76,7 +78,7 @@ export function CMSListEditor({
 
   useEffect(() => {
     if (!section) return;
-    section.reportDirty(schemaKey, dirty);
+    return section.reportDirty(schemaKey, dirty);
   }, [section, schemaKey, dirty]);
 
   function move(index: number, dir: -1 | 1): void {
@@ -118,6 +120,9 @@ export function CMSListEditor({
           {schemaKey}
         </span>
       </div>
+      {helperText ? (
+        <p className="text-xs text-[var(--foreground-muted)]">{helperText}</p>
+      ) : null}
 
       <div className="flex flex-col gap-3">
         {rows.length === 0 ? (
@@ -217,8 +222,7 @@ export function CMSListEditor({
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" variant="secondary" size="sm" onClick={addRow}>
-          <Plus size={14} className="mr-1.5" aria-hidden />
+        <Button type="button" variant="secondary" size="sm" onClick={addRow} leftIcon={<Plus size={14} />}>
           Добавить
         </Button>
         {section ? null : (

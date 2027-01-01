@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shouldDeactivateSoldOut, syncSoldOutUsedPart } from "@/lib/parts/sold-out";
+import { shouldDeactivateSoldOut, syncSoldOutUsedPart } from "@/lib/stock/sold-out";
 
 describe("shouldDeactivateSoldOut", () => {
   it("б/у с нулевым остатком гасится", () => {
@@ -38,7 +38,7 @@ describe("shouldDeactivateSoldOut", () => {
 function client(part: {
   condition: "NEW" | "USED" | "REFURBISHED";
   isActive: boolean;
-  quantities: number[];
+  onHand: number;
 } | null) {
   const updates: Array<{ isActive: boolean }> = [];
   return {
@@ -49,7 +49,7 @@ function client(part: {
           part && {
             condition: part.condition,
             isActive: part.isActive,
-            stockItems: part.quantities.map((quantity) => ({ quantity })),
+            onHand: part.onHand,
           },
         update: async (args: { data: { isActive: boolean } }) => {
           updates.push(args.data);
@@ -61,28 +61,26 @@ function client(part: {
 }
 
 describe("syncSoldOutUsedPart — обёртка над БД", () => {
-  it("суммирует остаток по ВСЕМ складам, а не по одному", async () => {
-    // Экземпляр может лежать не на складе по умолчанию: ноль на первом складе
-    // при единице на втором не означает продажу.
-    const c = client({ condition: "USED", isActive: true, quantities: [0, 1] });
+  it("есть штука — не трогает", async () => {
+    const c = client({ condition: "USED", isActive: true, onHand: 1 });
     expect(await syncSoldOutUsedPart(c.port as never, "p1")).toBe(false);
     expect(c.updates).toHaveLength(0);
   });
 
-  it("гасит, когда сумма по всем складам ноль", async () => {
-    const c = client({ condition: "USED", isActive: true, quantities: [0, 0] });
+  it("гасит, когда остаток ноль", async () => {
+    const c = client({ condition: "USED", isActive: true, onHand: 0 });
     expect(await syncSoldOutUsedPart(c.port as never, "p1")).toBe(true);
     expect(c.updates).toEqual([{ isActive: false }]);
   });
 
   it("не трогает новый товар с нулём", async () => {
-    const c = client({ condition: "NEW", isActive: true, quantities: [0] });
+    const c = client({ condition: "NEW", isActive: true, onHand: 0 });
     expect(await syncSoldOutUsedPart(c.port as never, "p1")).toBe(false);
     expect(c.updates).toHaveLength(0);
   });
 
   it("повторный вызов не пишет второй раз", async () => {
-    const c = client({ condition: "USED", isActive: false, quantities: [0] });
+    const c = client({ condition: "USED", isActive: false, onHand: 0 });
     expect(await syncSoldOutUsedPart(c.port as never, "p1")).toBe(false);
     expect(c.updates).toHaveLength(0);
   });

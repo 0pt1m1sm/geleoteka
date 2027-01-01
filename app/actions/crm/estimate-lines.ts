@@ -4,8 +4,7 @@ import { revalidatePath } from "next/cache";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { requireRole } from "@/lib/auth";
 import { recomputeEstimateTotals, signedLineTotal } from "@/lib/crm/public";
-import { reserveForLine, releaseForLine } from "@/lib/fulfillment/reservations";
-import { actorId } from "@/lib/wms-host";
+import { holdForLine, releaseLineHold } from "@/lib/stock/holds";
 
 interface EstimateLineMutationResult {
   error: string | null;
@@ -103,7 +102,7 @@ export async function addEstimateLine(
     })) as { id: string };
     // A catalog PART line holds reserved stock equal to its qty.
     if (type === "PART" && partId) {
-      await reserveForLine(tx, { partId, qty: Math.round(qty), lineId: line.id, actorId: actorId(session) });
+      await holdForLine(tx, { partId, qty, lineId: line.id, actorId: session.id });
     }
   });
 
@@ -144,7 +143,6 @@ export async function updateEstimateLine(
   const { unitPrice, total } = signedLineTotal(type, qty, rawUnitPrice);
 
   // partId is immutable on update; only type/qty may flip the reservation.
-  const wasReserved = existing.type === "PART" && !!existing.partId;
   const nowReserved = type === "PART" && !!existing.partId;
 
   await db.$transaction(async (tx) => {
@@ -152,14 +150,10 @@ export async function updateEstimateLine(
       where: { id },
       data: { description, type: type as never, qty, unitPrice, total },
     });
-    // Versioned source ids: the base `${lineId}:reserve` / `:release` keys were
-    // consumed at add/delete, so a qty-edit issues fresh versioned holds.
-    const version = Date.now();
-    if (wasReserved && existing.partId) {
-      await releaseForLine(tx, { partId: existing.partId, qty: Math.round(existing.qty), lineId: id, version, actorId: actorId(session) });
-    }
     if (nowReserved && existing.partId) {
-      await reserveForLine(tx, { partId: existing.partId, qty: Math.round(qty), lineId: id, version, actorId: actorId(session) });
+      await holdForLine(tx, { partId: existing.partId, qty, lineId: id, actorId: session.id });
+    } else {
+      await releaseLineHold(tx, id);
     }
   });
 
@@ -173,7 +167,7 @@ export async function deleteEstimateLine(
 ): Promise<{ error: string | null }> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
-  const session = await requireRole(["ADMIN", "MANAGER"]);
+  await requireRole(["ADMIN", "MANAGER"]);
 
   const existing = (await db.estimateLine.findUnique({
     where: { id: estimateLineId },
@@ -185,9 +179,7 @@ export async function deleteEstimateLine(
   if (!gate.ok) return { error: gate.error };
 
   await db.$transaction(async (tx) => {
-    if (existing.type === "PART" && existing.partId) {
-      await releaseForLine(tx, { partId: existing.partId, qty: Math.round(existing.qty), lineId: estimateLineId, actorId: actorId(session) });
-    }
+    await releaseLineHold(tx, estimateLineId);
     await tx.estimateLine.delete({ where: { id: estimateLineId } });
   });
   await recomputeEstimateTotals(existing.estimateId);

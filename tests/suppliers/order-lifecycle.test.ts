@@ -56,8 +56,8 @@ describe("isOrphanDraftPart — GC predicate for NEW_PART drafts", () => {
   const orphan = {
     isActive: false,
     price: 0,
-    movementCount: 0,
-    placedQty: 0,
+    onHand: 0,
+    holdCount: 0,
     otherSupplierLineCount: 0,
     estimateLineCount: 0,
     partLineCount: 0,
@@ -71,8 +71,8 @@ describe("isOrphanDraftPart — GC predicate for NEW_PART drafts", () => {
   it("any activity or reference keeps the part", () => {
     expect(isOrphanDraftPart({ ...orphan, isActive: true })).toBe(false); // published to the shop
     expect(isOrphanDraftPart({ ...orphan, price: 500 })).toBe(false); // priced — not a draft anymore
-    expect(isOrphanDraftPart({ ...orphan, movementCount: 1 })).toBe(false); // stock history exists
-    expect(isOrphanDraftPart({ ...orphan, placedQty: 2 })).toBe(false); // physically in a bin
+    expect(isOrphanDraftPart({ ...orphan, onHand: 1 })).toBe(false); // есть на остатке
+    expect(isOrphanDraftPart({ ...orphan, holdCount: 1 })).toBe(false); // обещана или уже отдавалась
     expect(isOrphanDraftPart({ ...orphan, otherSupplierLineCount: 1 })).toBe(false); // on another order
     expect(isOrphanDraftPart({ ...orphan, estimateLineCount: 1 })).toBe(false); // quoted to a customer
     expect(isOrphanDraftPart({ ...orphan, partLineCount: 1 })).toBe(false); // in a shipment

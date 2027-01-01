@@ -68,7 +68,15 @@ export type AuditAction =
   | "blog.update"
   | "blog.publish"
   | "blog.unpublish"
-  | "blog.delete";
+  | "blog.delete"
+  | "integration.credentials_update"
+  | "integration.settings_update"
+  | "integration.mode_change"
+  | "integration.sync_manual"
+  | "integration.disconnect"
+  | "integration.write_off_confirm"
+  | "settings.product_card_update"
+  | "settings.donor_rules_update";
 
 export const AUDIT_ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   "user.create": "Создание пользователя",
@@ -114,6 +122,14 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   "blog.publish": "Публикация статьи",
   "blog.unpublish": "Снятие статьи с публикации",
   "blog.delete": "Удаление статьи",
+  "integration.credentials_update": "Смена учётных данных интеграции",
+  "integration.settings_update": "Изменение настроек интеграции",
+  "integration.mode_change": "Смена режима интеграции",
+  "integration.write_off_confirm": "Подтверждение списания во внешней системе",
+  "integration.sync_manual": "Ручной запуск синхронизации",
+  "integration.disconnect": "Отключение интеграции",
+  "settings.product_card_update": "Изменение полей карточки товара",
+  "settings.donor_rules_update": "Изменение соответствия доноров и кузовов",
 };
 
 export interface AuditActor {
@@ -138,7 +154,10 @@ export interface AuditInput {
     | "TelegramDestination"
     | "TelegramUpdate"
     | "StaffNotificationDelivery"
-    | "BlogPost";
+    | "BlogPost"
+    | "IntegrationConnection"
+    | "ProductCardConfig"
+    | "DonorVehicleRule";
   targetId?: string | null;
   /** How the target was known at the time — a name, a number, a role label. */
   targetLabel?: string | null;

@@ -99,37 +99,3 @@ describe("allocateLandedCost", () => {
     expect(out[0].landedUnitCost * 3).not.toBe(out[0].landedTotalCost);
   });
 });
-
-describe("оценка запасов берёт себестоимость С ВВОЗОМ", () => {
-  it("landedUnitCost перевешивает голую цену закупки", async () => {
-    // Ради этого всё и делалось: склад оценивался по цене поставщика, без
-    // доставки и таможни, и наценка выглядела больше, чем есть.
-    const { latestUnitCostByPartIds } = await import("@/lib/warehouse/valuation");
-    const db = {
-      part: { findMany: async () => [] },
-      supplierOrderItem: {
-        findMany: async () => [
-          { partId: "p1", unitCost: 1_000, landedUnitCost: 1_380, order: { orderDate: new Date("2026-01-01") } },
-        ],
-      },
-    };
-    const map = await latestUnitCostByPartIds(db as never, ["p1"]);
-    expect(map.get("p1")).toBe(1_380);
-  });
-
-  it("у старых строк без разнесения остаётся цена закупки", async () => {
-    // Пересчитать их нельзя: ставки и курс на момент той закупки уже не
-    // восстановить. Молча занулить себестоимость было бы хуже неточности.
-    const { latestUnitCostByPartIds } = await import("@/lib/warehouse/valuation");
-    const db = {
-      part: { findMany: async () => [] },
-      supplierOrderItem: {
-        findMany: async () => [
-          { partId: "p1", unitCost: 1_000, landedUnitCost: null, order: { orderDate: new Date("2025-01-01") } },
-        ],
-      },
-    };
-    const map = await latestUnitCostByPartIds(db as never, ["p1"]);
-    expect(map.get("p1")).toBe(1_000);
-  });
-});

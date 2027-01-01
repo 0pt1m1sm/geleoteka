@@ -18,7 +18,7 @@ enum UserPermissionRole {
   MASTER // Technician portal only (/master) — assigned RepairOrders queue
   MANAGER // Admin panel, day-to-day operations
   ADMIN // Full admin access including settings
-  WAREHOUSE_WORKER // Warehouse operations only (scan, putaway, move, adjust) — no other admin sections
+  WAREHOUSE_WORKER // складских экранов больше нет; по умолчанию без доступа, права — на странице ролей
 }
 
 enum VehicleOwnershipType {
@@ -1374,6 +1374,12 @@ model Part {
   /// Происхождение б/у детали — с какой машины снята, пробег. Информационный
   /// текст для клиента, не связь с каталогом кузовов.
   originNote     String?   @db.VarChar(500)
+  /// Характеристики для карточки: [{key, label, value}] в порядке показа.
+  /// Пишет синхронизация с Bazon (lib/integrations/bazon/fields.ts) — только
+  /// поля, отмеченные в админке, значения уже расшифрованы. У ручных товаров null.
+  attributes     Json?
+  /// Видео товара (https). Пишет синхронизация с Bazon.
+  videoUrl       String?   @db.VarChar(1000)
   name           String // витринное название в магазине; официальное по каталогу производителя — reference.name
   description    String?
   referenceId    String? // номенклатурная позиция справочника; null только у служебных артикулов (ПОДЗАКАЗ-*)
@@ -1384,6 +1390,10 @@ model Part {
   photos         String[]
   categoryId     String?
   isActive       Boolean  @default(true)
+  /// Сколько штук есть. У товаров Bazon — свободный остаток Bazon, его ведёт
+  /// синхронизация; у остальных — правка карточки, импорт, приёмка заказа
+  /// поставщику. Доступно к продаже = onHand − незакрытые PartHold.
+  onHand         Int      @default(0)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -1394,7 +1404,8 @@ model Part {
   partLines          PartLine[]
   partTrims          PartTrim[]
   estimateLines      EstimateLine[]
-  stockItems         StockItem[] // one per warehouse (Phase 6; was 1:1 stockItem)
+  holds              PartHold[]
+  stockItems         StockItem[] // архив складского модуля, см. ниже
 
   @@index([slug])
   @@index([article])
@@ -1486,12 +1497,56 @@ model PartReferenceFitment {
 }
 
 // ============================================
-// WMS — Warehouse stock (extractable core; see docs/design/2026-05-22-wms-module-seam.md)
-// StockItem owns physical stock (on-hand/reserved) keyed 1:1 to a Part.
-// StockMovement is the append-only audit ledger. tenantKey is the single-tenant
-// discriminator now (default "geleoteka"); all future tenant scoping funnels
-// through these two tables + lib/wms/internal/repository.ts.
+// БРОНИ ДЕТАЛЕЙ
 // ============================================
+
+enum PartHoldSource {
+  ORDER // заказ с сайта, sourceId = id заказа
+  ESTIMATE_LINE // строка сметы, sourceId = id строки
+}
+
+enum PartHoldStatus {
+  HELD // обещана, ещё на месте
+  AWAITING_WRITE_OFF // отдана, в Bazon ещё не списана — держим, чтобы не продать дважды
+  CLOSED // отдана и учтена
+  RELEASED // обещание снято, деталь осталась
+}
+
+/// Обещанная деталь: одна строка на (заказ, товар) либо на строку сметы.
+/// Переходы — только через lib/stock/holds.ts.
+model PartHold {
+  tenantId     String
+  id           String         @id @default(cuid())
+  partId       String
+  qty          Int
+  status       PartHoldStatus @default(HELD)
+  sourceType   PartHoldSource
+  sourceId     String
+  /// Каким документом отдана: RepairOrder | PartShipment.
+  documentType String?
+  documentId   String?
+  actorUserId  String?
+  issuedAt     DateTime?
+  closedAt     DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  part Part @relation(fields: [partId], references: [id], onDelete: Restrict)
+
+  @@unique([sourceType, sourceId, partId])
+  @@index([partId, status])
+  @@index([status])
+  @@index([documentType, documentId])
+  @@index([tenantId])
+}
+
+// ============================================
+// АРХИВ СКЛАДСКОГО МОДУЛЯ — НЕ ИСПОЛЬЗУЕТСЯ
+// ============================================
+// Складской модуль ушёл в отдельный продукт (WMS). Таблицы ниже — от Warehouse
+// до StockCountLine — код не читает и не пишет: остаток живёт в Part.onHand,
+// брони — в PartHold. Модели оставлены, чтобы `prisma migrate dev` не удалил
+// данные мимоходом; удаление — отдельной миграцией по решению владельца.
 
 enum StockMovementReason {
   RECEIPT // inbound on-hand (supplier receipt)
@@ -1553,9 +1608,7 @@ model StockItem {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  // Restrict: строка проданного заказа хранит цену и состав отгрузки —
-  // удаление позиции каталога не должно стирать факт продажи.
-  part         Part               @relation(fields: [partId], references: [id], onDelete: Restrict)
+  part         Part               @relation(fields: [partId], references: [id], onDelete: Cascade)
   warehouse    Warehouse          @relation(fields: [warehouseId], references: [id])
   movements    StockMovement[]
   bins         StockBin[]
@@ -1860,7 +1913,7 @@ model PartOrderItem {
   unitPrice Int
 
   order PartShipment @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  // Restrict: за StockItem стоит append-only журнал движений (аудит).
+  // Restrict: удаление позиции каталога не должно стирать факт продажи.
   part  Part         @relation(fields: [partId], references: [id], onDelete: Restrict)
 
   // One line per (order, part). Duplicate part rows on one order collapse to a
@@ -2101,6 +2154,7 @@ model VehicleModel {
   updatedAt      DateTime            @updatedAt
   manufacturer   Manufacturer        @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
   generations    VehicleGeneration[]
+  donorRules     DonorVehicleRule[]
 
   @@index([manufacturerId, sortOrder])
   @@index([isActive])
@@ -2126,6 +2180,7 @@ model VehicleGeneration {
   model     VehicleModel  @relation(fields: [modelId], references: [id], onDelete: Cascade)
   trims     VehicleTrim[]
   partReferenceFitments PartReferenceFitment[]
+  donorRules DonorVehicleRule[]
 
   @@unique([modelId, code])
   @@index([modelId, sortOrder])
@@ -2174,6 +2229,10 @@ model PartTrim {
   tenantId String?
   partId String
   trimId String
+  /// MANUAL — совместимость задал человек (карточка товара, импорт);
+  /// DONOR — выведена из донора б/у детали (lib/integrations/bazon/fitment.ts).
+  /// Пересчёт по донору трогает только свои строки DONOR, ручные — никогда.
+  source String @default("MANUAL")
 
   part Part        @relation(fields: [partId], references: [id], onDelete: Cascade)
   trim VehicleTrim @relation(fields: [trimId], references: [id], onDelete: Cascade)
@@ -2963,5 +3022,190 @@ model TelegramTestSendThrottle {
   attemptedAt DateTime @default(now())
 
   @@id([tenantKey, actorUserId])
+  @@index([tenantId])
+}
+
+// ── Интеграции с внешними учётными системами (Bazon) ─────────────────────────
+// План: docs/integrations/bazon-integration-plan.md. Сейчас одностороннее
+// чтение: Bazon — источник истины по каталогу и остаткам, сайт только
+// показывает. Таблицы общие для провайдеров: второй учётный сервис — новая
+// строка IntegrationConnection, а не новая схема.
+
+enum IntegrationProvider {
+  BAZON
+}
+
+/// OFF — ничего не делает. SHADOW — читает и считает расхождения, ничего не
+/// пишет в каталог. READ_APPLY — приводит каталог и остатки к Bazon.
+/// PAUSED — остановлено, данные и связи сохраняются.
+enum IntegrationMode {
+  OFF
+  SHADOW
+  READ_APPLY
+  PAUSED
+}
+
+enum IntegrationIssueStatus {
+  OPEN
+  RESOLVED
+}
+
+/// Подключение арендатора к внешней системе. Секреты (логин, пароль, токены)
+/// хранятся только шифротекстом (lib/integrations/vault.ts) и никогда не
+/// отдаются в интерфейс.
+model IntegrationConnection {
+  tenantId String
+  id       String              @id @default(cuid())
+  provider IntegrationProvider
+  mode     IntegrationMode     @default(OFF)
+
+  /// {login, password} — шифротекст.
+  credentialsEnc  String?   @db.Text
+  accessTokenEnc  String?   @db.Text
+  refreshTokenEnc String?   @db.Text
+  accessExpiresAt DateTime?
+  /// Последний вход по логину: вход аннулирует прежний refresh-токен, и Bazon
+  /// режет частые входы — ограничиваем сами.
+  lastLoginAt     DateTime?
+
+  /// Настройки провайдера: склады, правила показа (lib/integrations/bazon/settings.ts).
+  settings Json @default("{}")
+
+  /// Одна синхронизация на подключение: lease перехватывается по времени.
+  leaseOwner String?
+  leaseUntil DateTime?
+
+  syncRequestedAt     DateTime?
+  lastSyncStartedAt   DateTime?
+  lastSyncFinishedAt  DateTime?
+  lastSuccessAt       DateTime?
+  /// Последний успешный проход в SHADOW — без него READ_APPLY не включается.
+  lastShadowSuccessAt DateTime?
+  lastErrorCode       String?
+  lastErrorAt         DateTime?
+  consecutiveFailures Int       @default(0)
+  nextAttemptAt       DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  links  ExternalLink[]
+  issues IntegrationIssue[]
+  runs   IntegrationRun[]
+
+  @@unique([tenantId, provider])
+  @@index([tenantId])
+}
+
+/// Связь «наша запись ↔ запись внешней системы». Кто владеет остатком и ценой
+/// товара, решает РЕЖИМ подключения (lib/stock/holds.ts): после
+/// отключения связи остаются, а складом распоряжаемся мы.
+model ExternalLink {
+  tenantId     String
+  id           String  @id @default(cuid())
+  connectionId String
+  /// PART — товар.
+  entityType   String
+  localId      String
+  externalId   String
+  /// ACTIVE — синхронизируется; MISSING — во внешней системе больше не видна
+  /// (архив, удаление): товар снят с витрины, связь сохранена.
+  status       String  @default("ACTIVE")
+  /// Последние применённые значения полей, которые после заведения можно
+  /// править у нас (название, описание): правка у нас не перетирается.
+  applied      Json    @default("{}")
+  lastSeenAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  connection IntegrationConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([connectionId, entityType, externalId])
+  @@unique([connectionId, entityType, localId])
+  @@index([entityType, localId])
+  @@index([tenantId])
+}
+
+/// Что синхронизация не смогла применить сама и показывает человеку.
+/// Одна строка на (вид, внешний id): повтор увеличивает счётчик.
+model IntegrationIssue {
+  tenantId     String
+  id           String                 @id @default(cuid())
+  connectionId String
+  kind         String
+  /// "" для проблем без конкретной внешней записи — NULL в уникальном
+  /// индексе Postgres считал бы каждую строку новой.
+  externalId   String                 @default("")
+  message      String                 @db.Text
+  status       IntegrationIssueStatus @default(OPEN)
+  occurrences  Int                    @default(1)
+  firstSeenAt  DateTime               @default(now())
+  lastSeenAt   DateTime               @default(now())
+  resolvedAt   DateTime?
+
+  connection IntegrationConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([connectionId, kind, externalId])
+  @@index([connectionId, status])
+  @@index([tenantId])
+}
+
+/// Журнал проходов синхронизации: что прочитано, что изменено бы/изменено.
+model IntegrationRun {
+  tenantId     String
+  id           String          @id @default(cuid())
+  connectionId String
+  mode         IntegrationMode
+  startedAt    DateTime        @default(now())
+  finishedAt   DateTime?
+  /// RUNNING | OK | FAILED | STOPPED (режим сменили посреди прохода)
+  status       String          @default("RUNNING")
+  errorCode    String?
+  /// Счётчики и выборка расхождений (без секретов и персональных данных).
+  stats        Json            @default("{}")
+
+  connection IntegrationConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@index([connectionId, startedAt])
+  @@index([tenantId])
+}
+
+/// Конфигурация карточки товара на витрине: какие характеристики видит
+/// покупатель и в каком порядке. ОДНА на арендатора и на все товары сразу.
+/// Сами характеристики лежат у товара полностью (Part.attributes) — здесь
+/// решается только показ, применяется при выводе, без пересинхронизации.
+/// Нет строки — действует умолчание (lib/parts/card-fields.ts).
+model ProductCardConfig {
+  tenantId        String   @unique
+  id              String   @id @default(cuid())
+  /// Ключи полей в порядке показа: ["condition", "manufacturer", …].
+  fields          Json     @default("[]")
+  updatedAt       DateTime @updatedAt
+  updatedByUserId String?
+}
+
+/// Ручное правило «донор → наш справочник кузовов» для группы доноров
+/// «марка|модель|кузов» (lib/parts/donor-fitment.ts). Нет строки — действует
+/// автоматический подбор. generationId — конкретное поколение; только modelId —
+/// поколение по году каждого донора; оба пусты — «не связывать».
+model DonorVehicleRule {
+  tenantId        String
+  id              String   @id @default(cuid())
+  /// Нормализованный ключ группы (donorKey).
+  donorKey        String
+  /// Как группа выглядит в источнике — для админки.
+  mark            String
+  model           String
+  body            String
+  modelId         String?
+  generationId    String?
+  updatedAt       DateTime @updatedAt
+  updatedByUserId String?
+
+  vehicleModel VehicleModel?      @relation(fields: [modelId], references: [id], onDelete: Cascade)
+  generation   VehicleGeneration? @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, donorKey])
   @@index([tenantId])
 }

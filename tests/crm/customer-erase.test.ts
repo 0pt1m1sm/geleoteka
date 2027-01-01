@@ -83,10 +83,9 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/audit", () => ({
   recordAudit: (...args: unknown[]) => h.recordAudit(...args),
 }));
-vi.mock("@/lib/fulfillment/reservations", () => ({
-  releasePartLinesForEstimate: vi.fn(),
+vi.mock("@/lib/stock/holds", () => ({
+  releaseDeals: vi.fn(),
 }));
-vi.mock("@/lib/wms-host", () => ({ actorId: () => "admin-1" }));
 vi.mock("next/cache", () => ({
   revalidatePath: (...args: unknown[]) => h.revalidatePath(...args),
 }));

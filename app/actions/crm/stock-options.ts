@@ -2,7 +2,7 @@
 
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { requireRole } from "@/lib/auth";
-import { availableStock } from "@/lib/wms/public";
+import { availableStock, STOCK_SELECT, type StockFields } from "@/lib/stock/available";
 
 export interface PartStockOption {
   id: string;
@@ -25,7 +25,7 @@ export interface PartStockOption {
 
 /**
  * Datasource for the estimate PART-line picker: active catalog parts with their
- * available stock (on-hand − reserved), searchable by name or article. Capped
+ * available stock (onHand − open holds), searchable by name or article. Capped
  * so the whole catalog never loads.
  */
 export async function searchPartStockOptions(query: string): Promise<PartStockOption[]> {
@@ -54,11 +54,11 @@ export async function searchPartStockOptions(query: string): Promise<PartStockOp
       condition: true,
       sku: true,
       conditionNote: true,
-      stockItems: { select: { quantity: true, reserved: true } },
+      ...STOCK_SELECT,
     },
     orderBy: { name: "asc" },
     take: 20,
-  })) as Array<{
+  })) as Array<StockFields & {
     id: string;
     name: string;
     article: string;
@@ -66,7 +66,6 @@ export async function searchPartStockOptions(query: string): Promise<PartStockOp
     condition: "NEW" | "USED" | "REFURBISHED";
     sku: string;
     conditionNote: string | null;
-    stockItems: Array<{ quantity: number; reserved: number }>;
   }>;
 
   return parts.map((p) => ({
@@ -74,7 +73,7 @@ export async function searchPartStockOptions(query: string): Promise<PartStockOp
     name: p.name,
     article: p.article,
     price: p.price,
-    available: p.stockItems[0] ? availableStock(p.stockItems[0]) : 0,
+    available: availableStock(p),
     condition: p.condition,
     sku: p.sku,
     conditionNote: p.conditionNote,
