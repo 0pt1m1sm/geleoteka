@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { PrismaClient } from "@/app/generated/prisma/client";
+import { Prisma, PrismaClient } from "@/app/generated/prisma/client";
 import { reservedStock, STOCK_SELECT } from "@/lib/stock/available";
 import { liveDatabaseUrl } from "../helpers/live-db";
 import type { BazonTransport } from "@/lib/integrations/bazon/client";
@@ -171,7 +171,14 @@ describe.sequential("синхронизация Bazon на живой базе",
     const { sealCredentials } = await import("@/lib/integrations/bazon/session");
 
     const conn = await db.integrationConnection.create({
-      data: { provider: "BAZON", mode: "SHADOW", settings: { storageIds: [1], apiBaseUrl: "https://test.baz-on.ru/external-api/v2" } },
+      data: {
+        // Суточная проверка «чем пользуются» уже сделана: иначе первый проход
+        // ждал бы два десятка запросов с паузами. Её проверяет последний тест.
+        capabilities: { checkedAt: new Date().toISOString(), counts: {}, denied: [], failed: [] },
+        provider: "BAZON",
+        mode: "SHADOW",
+        settings: { storageIds: [1], apiBaseUrl: "https://test.baz-on.ru/external-api/v2" },
+      },
     });
     connectionId = conn.id;
     await db.integrationConnection.update({
@@ -583,4 +590,18 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(r.stats.pages).toBe(2);
     expect(r.stats.parts).toBe(sync.PAGE_SIZE + 3);
   }, 120_000);
+
+  it("после прохода раз в сутки узнаёт, чем в Bazon пользуются; отказ этих методов проход не роняет", async () => {
+    await db.integrationConnection.update({ where: { id: connectionId }, data: { mode: "SHADOW", capabilities: Prisma.DbNull } });
+    fake.requests = [];
+    expect((await run()).status).toBe("ok");
+    const conn = await db.integrationConnection.findUnique({ where: { id: connectionId } });
+    // Поддельный Bazon отвечает на них 404 — проверка записана, проход успешен.
+    expect(conn.capabilities).toMatchObject({ sales: null, failed: expect.arrayContaining(["getSales", "getCarsrcs"]) });
+    expect(conn.lastErrorCode).toBeNull();
+    expect(fake.requests.some((p) => p.endsWith("/getSales"))).toBe(true);
+    fake.requests = [];
+    await run();
+    expect(fake.requests.some((p) => p.endsWith("/getSales"))).toBe(false);
+  }, 30_000);
 });

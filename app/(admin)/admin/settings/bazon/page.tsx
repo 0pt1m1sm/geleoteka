@@ -13,6 +13,7 @@ import { resolveBazonIssue } from "@/app/actions/bazon";
 import { formatDateTime } from "@/lib/i18n/format";
 import { tenantLocale } from "@/lib/i18n/server";
 import { ExternalWriteOffs } from "@/components/admin/ExternalWriteOffs";
+import { BazonCapabilitiesCard } from "@/components/admin/integrations/BazonCapabilitiesCard";
 import {
   BazonCredentialsForm,
   BazonDisconnectButton,
@@ -199,6 +200,8 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
           </CardContent>
         </Card>
       </div>
+
+      {conn?.credentialsEnc ? <BazonCapabilitiesCard raw={conn.capabilities} checkedAt={fmt} /> : null}
 
       <Card>
         <CardHeader>

@@ -3070,6 +3070,9 @@ model IntegrationConnection {
 
   /// Настройки провайдера: склады, правила показа (lib/integrations/bazon/settings.ts).
   settings Json @default("{}")
+  /// Чем в Bazon пользуются и к чему есть права — раз в сутки
+  /// (lib/integrations/bazon/capabilities.ts). Отдельно от settings: их правит человек.
+  capabilities Json?
 
   /// Одна синхронизация на подключение: lease перехватывается по времени.
   leaseOwner String?
