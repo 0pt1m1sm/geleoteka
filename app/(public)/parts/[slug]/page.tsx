@@ -5,11 +5,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, permanentRedirect, redirect } from "next/navigation";
 import { tenantDb } from "@/lib/tenant/scoped-db";
+import { STOCK_SELECT } from "@/lib/stock/available";
 import { formatPrice } from "@/lib/utils";
 import { getCMS } from "@/lib/cms";
 import { trimLabel } from "@/lib/vehicle-catalog-types";
 import { AddToCartButton } from "@/components/parts/AddToCartButton";
-import { VariantList } from "@/components/parts/VariantList";
+import { VariantList, availableQty, type VariantForList } from "@/components/parts/VariantList";
 import { PartAttributeRows } from "@/components/parts/PartAttributes";
 import { readPartAttributes, readVideoUrl } from "@/lib/parts/attributes";
 import { cardAttributes, cardShowsVideo } from "@/lib/parts/card-fields";
@@ -49,7 +50,7 @@ const getPartBySlug = cache(async (slug: string) => {
     where: { slug },
     include: {
       category: { select: { name: true, slug: true } },
-      stockItems: { select: { quantity: true } },
+      holds: STOCK_SELECT.holds,
       // Варианты той же детали: новый товар и б/у экземпляры делят
       // номенклатуру, и покупатель должен видеть выбор на одной странице.
       reference: {
@@ -78,8 +79,8 @@ const getPartBySlug = cache(async (slug: string) => {
               photos: true,
               isActive: true,
               createdAt: true,
-              // reserved — для показа доступного у штучных позиций (Р8).
-              stockItems: { select: { quantity: true, reserved: true } },
+              // Брони — для показа доступного у штучных позиций (Р8).
+              ...STOCK_SELECT,
             },
           },
         },
@@ -181,7 +182,8 @@ interface RawVariant {
   photos: string[];
   isActive: boolean;
   createdAt: Date;
-  stockItems: Array<{ quantity: number }>;
+  onHand: number;
+  holds: Array<{ qty: number }>;
 }
 
 interface CompatibilityRow {
@@ -271,9 +273,7 @@ export default async function PartDetailPage({ params, searchParams }: Props) {
   // блок, но купить всё равно предлагалось бы хозяина — то есть не то, по чему
   // покупатель пришёл.
   const shown = selected ?? null;
-  const onHand = shown
-    ? (shown.stockItems[0]?.quantity ?? 0)
-    : ((p.stockItems as Array<{ quantity: number }>)[0]?.quantity ?? 0);
+  const onHand = availableQty(shown ?? (p as unknown as VariantForList));
   const shownPrice = shown ? shown.price : (p.price as number);
   const shownId = shown ? shown.id : (p.id as string);
   const shownSlug = shown ? shown.slug : slug;

@@ -17,8 +17,6 @@ interface PartData {
   compareAtPrice: number;
   weightGrams: number | null;
   quantity: number;
-  barcode: string;
-  gtin: string;
   isOEM: boolean;
   isActive: boolean;
   categoryId: string;
@@ -151,17 +149,6 @@ export function PartEditForm({ part, categories, models, externallyManaged = fal
         <div>
           <label htmlFor="weightKg" className="block text-sm font-medium mb-2">Вес (кг)</label>
           <input id="weightKg" name="weightKg" type="number" min={0} step="0.001" defaultValue={part.weightGrams ? part.weightGrams / 1000 : ""} className="input" placeholder="2.5" />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <label htmlFor="barcode" className="block text-sm font-medium mb-2">Штрихкод</label>
-          <input id="barcode" name="barcode" defaultValue={part.barcode} className="input font-mono" placeholder="—" />
-        </div>
-        <div>
-          <label htmlFor="gtin" className="block text-sm font-medium mb-2">GTIN</label>
-          <input id="gtin" name="gtin" defaultValue={part.gtin} className="input font-mono" placeholder="—" />
         </div>
       </div>
 

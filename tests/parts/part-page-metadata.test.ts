@@ -81,7 +81,8 @@ function withReference(part: Fixture, siblings: Fixture[]) {
   return {
     ...part,
     category: null,
-    stockItems: [{ quantity: 1, reserved: 0 }],
+    onHand: 1,
+    holds: [],
     partTrims: [],
     reference: {
       id: "ref-1",
@@ -90,7 +91,8 @@ function withReference(part: Fixture, siblings: Fixture[]) {
         ...s,
         conditionNote: null,
         originNote: null,
-        stockItems: [{ quantity: 1, reserved: 0 }],
+        onHand: 1,
+    holds: [],
       })),
     },
   };
@@ -101,7 +103,8 @@ function withoutReference(part: Fixture) {
   return {
     ...part,
     category: null,
-    stockItems: [{ quantity: 0, reserved: 0 }],
+    onHand: 0,
+    holds: [],
     partTrims: [],
     reference: null,
   };

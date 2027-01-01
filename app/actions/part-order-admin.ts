@@ -2,9 +2,7 @@
 
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { requireRole } from "@/lib/auth";
-import { dispatchOrderStock } from "@/lib/fulfillment/dispatch-order";
-import { releaseOrderHolds } from "@/lib/fulfillment/external-stock";
-import { actorId } from "@/lib/wms-host";
+import { dispatchOrder, releaseOrder } from "@/lib/stock/holds";
 
 const DISPATCHED = new Set(["SHIPPED", "COMPLETED"]);
 const PART_ORDER_STATUSES: ReadonlyArray<string> = ["PROCESSING", "SHIPPED", "COMPLETED", "CANCELLED"];
@@ -21,8 +19,8 @@ export async function updatePartOrderStatus(
   const db = await tenantDb();
   const session = await requireRole(["ADMIN", "MANAGER"]);
 
-  // Consume parts when a shipment first enters a dispatched state. Retail orders
-  // (DRAFT estimate) consumed at sale time → no APPROVED estimate → safe no-op.
+  // Детали уходят, когда заказ впервые отправлен: до этого они только
+  // забронированы (lib/stock/holds.ts).
   const prior = (await db.partShipment.findUnique({
     where: { id: orderId },
     select: { status: true, dealId: true, userId: true },
@@ -37,13 +35,12 @@ export async function updatePartOrderStatus(
     prior.status !== "CANCELLED";
 
   await db.$transaction(async (tx) => {
-    // До смены статуса: полнота упаковки считается только для заказа в работе.
-    // Каждая строка расходуется один раз, повтор безопасен.
+    // Каждая бронь отдаётся один раз, повтор безопасен.
     if (enteringDispatched && prior) {
-      await dispatchOrderStock(tx, { orderId, dealId: prior.dealId, actorId: actorId(session) });
+      await dispatchOrder(tx, { orderId, dealId: prior.dealId, actorId: session.id });
     }
     if (prior && newStatus === "CANCELLED") {
-      await releaseOrderHolds(tx, { orderId, actorId: actorId(session) });
+      await releaseOrder(tx, orderId);
     }
     await tx.partShipment.update({
       where: { id: orderId },

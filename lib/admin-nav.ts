@@ -17,7 +17,7 @@
  *
  *   OPTIONAL (per-tenant licensed, sidebar group hidden when disabled):
  *     - Сервис           workshop operations
- *     - Запчасти         parts catalog + warehouse + procurement
+ *     - Запчасти         parts catalog + orders + procurement
  *     - Аренда           rental fleet
  *
  * Future Tenant.licensedModules only enumerates the optional set;
@@ -63,7 +63,6 @@ export const adminNav: AdminNavEntry[] = [
       { href: "/admin/parts", label: "Каталог" },
       { href: "/admin/parts/refs", label: "Справочник" },
       { href: "/admin/parts/requests", label: "Заявки на детали" },
-      { href: "/admin/warehouse", label: "Склад" },
       { href: "/admin/orders", label: "Заказы клиентов" },
       { href: "/admin/suppliers", label: "Поставщики" },
       { href: "/admin/suppliers/orders", label: "Заказы поставщикам" },
@@ -136,9 +135,7 @@ export const adminNav: AdminNavEntry[] = [
  * against the permission its path demands, and a group with nothing left in it
  * disappears rather than sitting there as an empty heading.
  *
- * This replaces a hardcoded special case for WAREHOUSE_WORKER. That role now
- * reaches the same result through its default permissions, so a warehouse
- * worker still sees only the warehouse — but an admin can change it.
+ * Ролей с особым отношением здесь нет: что видно, решают только права.
  */
 export function filterNavForPermissions(
   nav: readonly AdminNavEntry[],

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PrismaClient } from "@/app/generated/prisma/client";
+import { reservedStock, STOCK_SELECT } from "@/lib/stock/available";
 import { liveDatabaseUrl } from "../helpers/live-db";
 import type { BazonTransport } from "@/lib/integrations/bazon/client";
 
@@ -12,8 +13,7 @@ vi.mock("server-only", () => ({}));
  * Синхронизация Bazon → сайт на ЖИВОЙ базе с поддельным Bazon.
  *
  * Проверяется то, ради чего всё делалось: тестовый режим ничего не пишет;
- * рабочий заводит и обновляет карточки, остаток меняется только через журнал
- * склада; правка названия у нас не перетирается; брони заказов сайта
+ * рабочий заводит и обновляет карточки и остаток; правка названия у нас не перетирается; брони заказов сайта
  * переживают проходы; пропавший товар снимается, массовое исчезновение — нет;
  * повторный проход без изменений ничего не трогает.
  *
@@ -126,9 +126,7 @@ const key = randomBytes(32);
 const fake = new FakeBazon();
 
 let sync: typeof import("@/lib/integrations/bazon/sync");
-let holds: typeof import("@/lib/fulfillment/external-stock");
-let consume: typeof import("@/lib/fulfillment/consume-parts");
-let reservations: typeof import("@/lib/fulfillment/reservations");
+let holds: typeof import("@/lib/stock/holds");
 
 function put(p: Partial<FakeProduct> & { id: number }): void {
   fake.products.set(p.id, {
@@ -149,8 +147,8 @@ async function run() {
 async function partOf(externalId: number) {
   const link = await db.externalLink.findFirst({ where: { connectionId, entityType: "PART", externalId: String(externalId) } });
   if (!link) return null;
-  const part = await db.part.findUnique({ where: { id: link.localId }, include: { stockItems: true } });
-  return { link, part, stock: part?.stockItems[0] as { quantity: number; reserved: number } | undefined };
+  const part = await db.part.findUnique({ where: { id: link.localId }, include: { holds: STOCK_SELECT.holds } });
+  return { link, part, stock: part ? { quantity: part.onHand as number, reserved: reservedStock(part) } : undefined };
 }
 
 async function setMode(mode: string) {
@@ -169,9 +167,7 @@ describe.sequential("синхронизация Bazon на живой базе",
     tenantId = ((await client.tenant.findFirst()) as { id: string }).id;
     db = withTenant(client, tenantId);
     sync = await import("@/lib/integrations/bazon/sync");
-    holds = await import("@/lib/fulfillment/external-stock");
-    consume = await import("@/lib/fulfillment/consume-parts");
-    reservations = await import("@/lib/fulfillment/reservations");
+    holds = await import("@/lib/stock/holds");
     const { sealCredentials } = await import("@/lib/integrations/bazon/session");
 
     const conn = await db.integrationConnection.create({
@@ -205,7 +201,6 @@ describe.sequential("синхронизация Bazon на живой базе",
   it("тестовый режим считает, но ничего не пишет в каталог", async () => {
     // Миграции заводят демо-каталог — считаем от того, что было до прохода.
     const partsBefore = await db.part.count();
-    const movementsBefore = await db.stockMovement.count();
     const r = await run();
     expect(r.status).toBe("ok");
     if (r.status !== "ok") return;
@@ -217,7 +212,6 @@ describe.sequential("синхронизация Bazon на живой базе",
     // Совместимость по донору в тестовом режиме тоже не пересчитывается.
     expect(r.stats.fitment).toBeUndefined();
     expect(await db.part.count()).toBe(partsBefore);
-    expect(await db.stockMovement.count()).toBe(movementsBefore);
     const conn = await db.integrationConnection.findUnique({ where: { id: connectionId } });
     expect(conn.lastShadowSuccessAt).not.toBeNull();
     expect(conn.leaseOwner).toBeNull();
@@ -225,7 +219,7 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(fake.logins).toBe(1);
   });
 
-  it("рабочий режим заводит карточки, остаток — только через журнал склада", async () => {
+  it("рабочий режим заводит карточки, остаток приходит из Bazon", async () => {
     await setMode("READ_APPLY");
     const r = await run();
     expect(r.status).toBe("ok");
@@ -245,10 +239,6 @@ describe.sequential("синхронизация Bazon на живой базе",
     const texts = [used?.part.name, used?.part.description, used?.part.conditionNote, used?.part.originNote];
     expect(JSON.stringify(texts)).not.toContain("внутреннее");
 
-    const movements = await db.stockMovement.findMany({ where: { sourceType: sync.SYNC_SOURCE_TYPE } });
-    expect(movements.length).toBe(6);
-    expect(movements.every((m: { reason: string }) => m.reason === "ADJUSTMENT")).toBe(true);
-
     const adopted = await partOf(3);
     expect(adopted?.part).toMatchObject({ slug: "staraya-kartochka", price: 1003, name: "Деталь 3" });
     // Токен переиспользован: повторного входа не было.
@@ -256,10 +246,10 @@ describe.sequential("синхронизация Bazon на живой базе",
   });
 
   it("повторный проход без изменений ничего не трогает", async () => {
-    const before = await db.stockMovement.count();
+    const before = await db.part.aggregate({ _max: { updatedAt: true } });
     const r = await run();
     expect(r.status === "ok" && r.stats.unchanged).toBe(6);
-    expect(await db.stockMovement.count()).toBe(before);
+    expect(await db.part.aggregate({ _max: { updatedAt: true } })).toEqual(before);
   });
 
   it("характеристики: у товара все поля, ключи расшифрованы; показ — одна конфигурация, без пересинхронизации", async () => {
@@ -297,9 +287,9 @@ describe.sequential("синхронизация Bazon на живой базе",
     await db.productCardConfig.delete({ where: { id: cfg.id } });
   });
 
-  it("наш остаток, ушедший от Bazon (списание упаковкой), возвращается к Bazon, хотя в Bazon ничего не менялось", async () => {
+  it("наш остаток, разошедшийся с Bazon, возвращается к Bazon, хотя в Bazon ничего не менялось", async () => {
     const p4 = await partOf(4);
-    await db.stockItem.update({ where: { id: (p4!.stock as unknown as { id: string }).id }, data: { quantity: 0 } });
+    await db.part.update({ where: { id: p4!.part.id }, data: { onHand: 0 } });
     const r = await run();
     expect(r.status === "ok" && r.stats.updated).toBe(1);
     expect((await partOf(4))?.stock?.quantity).toBe(2);
@@ -321,10 +311,7 @@ describe.sequential("синхронизация Bazon на живой базе",
 
   it("бронь заказа сайта переживает проход и снимается ровно один раз", async () => {
     const p5 = await partOf(5);
-    const warehouseId = (await db.warehouse.findFirst({ where: { isDefault: true } })).id;
-    await client.$transaction(async (tx) => {
-      await holds.holdForOrder(withTenantTx(tx), { orderId: "order-1", partId: p5!.part.id, qty: 1, warehouseId });
-    });
+    await db.$transaction((tx: unknown) => holds.holdForOrder(tx, { orderId: "order-1", partId: p5!.part.id, qty: 1 }));
     expect((await partOf(5))?.stock).toMatchObject({ quantity: 2, reserved: 1 });
     expect(await holds.isExternallyManaged(db, p5!.part.id)).toBe(true);
 
@@ -337,13 +324,13 @@ describe.sequential("синхронизация Bazon на живой базе",
 
     // Отправка: бронь → «ждёт списания». Остатка на позицию хватает, поэтому
     // сами мы не решаем, та ли это продажа, — подтверждает человек.
-    const dispatch = () => client.$transaction((tx) => holds.dispatchOrderHolds(withTenantTx(tx), { orderId: "order-1" }));
+    const dispatch = () => db.$transaction((tx: unknown) => holds.dispatchOrder(tx, { orderId: "order-1", dealId: "нет" }));
     await dispatch();
     await dispatch();
     expect((await partOf(5))?.stock).toMatchObject({ quantity: 1, reserved: 1 });
     const [pending, ...rest] = await holds.listPendingWriteOffs(db);
     expect(rest).toEqual([]);
-    const confirm = () => client.$transaction((tx) => holds.confirmWriteOff(withTenantTx(tx), { sourceId: pending.sourceId }));
+    const confirm = () => db.$transaction((tx: unknown) => holds.confirmWriteOff(tx, pending.id));
     expect(await confirm()).toBe(true);
     expect(await confirm()).toBe(false);
     expect((await partOf(5))?.stock).toMatchObject({ quantity: 1, reserved: 0 });
@@ -366,13 +353,13 @@ describe.sequential("синхронизация Bazon на живой базе",
       },
       include: { estimateLines: true },
     });
-    await db.$transaction((tx: unknown) => reservations.reservePartLinesForEstimate(tx as never, est.id));
+    await db.$transaction((tx: unknown) => holds.holdEstimateParts(tx, est.id));
     const ro = await db.repairOrder.create({ data: { userId: user.id, dealId: deal.id, dateTime: new Date() } });
     return { dealId: deal.id as string, roId: ro.id as string, estimateId: est.id as string, userId: user.id as string };
   }
   const closeRo = (d: { dealId: string; roId: string }) =>
     db.$transaction((tx: unknown) =>
-      consume.consumeApprovedEstimateParts(tx as never, { dealId: d.dealId, sourceType: "RepairOrder", sourceId: d.roId }),
+      holds.issueApprovedEstimateParts(tx, { dealId: d.dealId, documentType: "RepairOrder", documentId: d.roId }),
     );
   const stockOf = async (id: number) => {
     const p = await partOf(id);
@@ -399,7 +386,7 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(await closeRo(doc)).toEqual([]);
     expect(await stockOf(20)).toMatchObject({ quantity: 1, reserved: 1 });
     // Удаление сделки снимает брони сметы, но не ожидание: деталь уже в машине.
-    await db.$transaction((tx: unknown) => reservations.releasePartLinesForEstimate(tx as never, doc.estimateId));
+    await db.$transaction((tx: unknown) => holds.releaseEstimateParts(tx, doc.estimateId));
     expect(await stockOf(20)).toMatchObject({ quantity: 1, reserved: 1 });
 
     sellInBazon(20, 0);
@@ -440,21 +427,16 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(await stockOf(23)).toMatchObject({ quantity: 2, reserved: 1 });
   });
 
-  it("отгрузка заказа с деталью из Bazon не требует скана; отмена снимает ожидание", async () => {
+  it("отгрузка заказа с деталью из Bazon: ждёт списания; отмена снимает ожидание", async () => {
     const partId = await usedPart(24);
     const doc = await makeDocument(partId);
     const order = await db.partShipment.create({
       data: { userId: doc.userId, dealId: doc.dealId, status: "PROCESSING", total: 0, contactName: "к", contactPhone: "+70000000000", contactEmail: "a@test.local" },
     });
-    const pack = await import("@/lib/warehouse/pack");
-    const { dispatchOrderStock } = await import("@/lib/fulfillment/dispatch-order");
-    expect(await pack.openPackLinesForOrder(db, order.id)).toEqual([]);
-    expect(await pack.isFullyPacked(db, order.id)).toBe(true);
-    expect(await pack.externalPackLines(db, order.id)).toMatchObject([{ requiredQty: 1 }]);
-    await db.$transaction((tx: unknown) => dispatchOrderStock(tx as never, { orderId: order.id, dealId: doc.dealId }));
+    await db.$transaction((tx: unknown) => holds.dispatchOrder(tx, { orderId: order.id, dealId: doc.dealId }));
     expect(await stockOf(24)).toMatchObject({ quantity: 1, reserved: 1 });
     expect(await pendingFor(partId)).toHaveLength(1);
-    await db.$transaction((tx: unknown) => holds.releaseOrderHolds(tx, { orderId: order.id }));
+    await db.$transaction((tx: unknown) => holds.releaseOrder(tx, order.id));
     expect(await stockOf(24)).toMatchObject({ quantity: 1, reserved: 0 });
   });
 
@@ -466,17 +448,15 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect((await changeBazonMode(db, { connectionId, to: "READ_APPLY" })).takeover).toBeNull();
   });
 
-  it("отказ от Bazon: склад платформы работает с этими товарами как со своими", async () => {
+  it("отказ от Bazon: сайт сам ведёт остаток этих товаров", async () => {
     const { changeBazonMode } = await import("@/lib/integrations/bazon/mode");
-    const { applyAdjustment } = await import("@/lib/warehouse/adjust");
-    const warehouseId = (await db.warehouse.findFirst({ where: { isDefault: true } })).id;
 
     const given = await usedPart(25); // отдана, в Bazon не списана
     await closeRo(await makeDocument(given));
     const open = await usedPart(26); // наряд ещё открыт
     const openDoc = await makeDocument(open);
     const ordered = await usedPart(27); // заказ сайта ещё не отправлен
-    await db.$transaction((tx: unknown) => holds.holdForOrder(tx, { orderId: "order-27", partId: ordered, qty: 1, warehouseId }));
+    await db.$transaction((tx: unknown) => holds.holdForOrder(tx, { orderId: "order-27", partId: ordered, qty: 1 }));
 
     const change = await changeBazonMode(db, { connectionId, to: "OFF" });
     expect(change).toMatchObject({ from: "READ_APPLY", to: "OFF", takeover: { consumed: 1, released: 0 } });
@@ -489,25 +469,16 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(await stockOf(26)).toEqual({ quantity: 1, reserved: 1, isActive: true });
     expect(await stockOf(27)).toEqual({ quantity: 1, reserved: 1, isActive: true });
 
-    // Дальше — обычный расход нашего склада.
+    // Дальше остаток уменьшаем сами.
     expect(await closeRo(openDoc)).toEqual([]);
     expect(await stockOf(26)).toEqual({ quantity: 0, reserved: 0, isActive: false });
-    for (let i = 0; i < 2; i++) await db.$transaction((tx: unknown) => holds.dispatchOrderHolds(tx, { orderId: "order-27" }));
+    for (let i = 0; i < 2; i++) await db.$transaction((tx: unknown) => holds.dispatchOrder(tx, { orderId: "order-27", dealId: "нет" }));
     expect(await stockOf(27)).toEqual({ quantity: 0, reserved: 0, isActive: false });
     expect(await holds.listPendingWriteOffs(db)).toEqual([]);
 
-    // Корректировка и новая приёмка доступны; журнал сходится со счётчиком.
-    await db.$transaction((tx: unknown) => applyAdjustment(tx as never, given, 5, undefined));
+    // Остаток снова можно править руками.
+    await db.$transaction((tx: unknown) => holds.setOnHand(tx, given, 5));
     expect(await stockOf(25)).toMatchObject({ quantity: 5, reserved: 0 });
-    for (const id of [25, 26, 27]) {
-      const partId = (await partOf(id))!.part.id;
-      const moves = await db.stockMovement.findMany({ where: { item: { partId } } });
-      const sum = (k: string) => moves.reduce((s: number, m: Record<string, number>) => s + m[k], 0);
-      expect({ quantity: sum("quantityDelta"), reserved: sum("reservedDelta") }).toEqual({
-        quantity: (await stockOf(id)).quantity,
-        reserved: (await stockOf(id)).reserved,
-      });
-    }
   });
 
   it("возврат к Bazon: снова ведёт он, дублей нет, старый наряд второй раз не расходуется", async () => {
@@ -518,8 +489,8 @@ describe.sequential("синхронизация Bazon на живой базе",
     await run();
     expect(await db.part.count()).toBe(parts);
     expect(await stockOf(25)).toEqual({ quantity: 0, reserved: 0, isActive: false });
-    const ro = await db.stockMovement.findFirst({ where: { sourceType: "RepairOrder", item: { partId: (await partOf(26))!.part.id } } });
-    const roId = ro.sourceId.split(":")[0];
+    const hold = await db.partHold.findFirst({ where: { documentType: "RepairOrder", partId: (await partOf(26))!.part.id } });
+    const roId = hold.documentId;
     const { dealId } = await db.repairOrder.findUnique({ where: { id: roId } });
     expect(await closeRo({ dealId, roId })).toEqual([]);
     expect(await stockOf(26)).toMatchObject({ quantity: 0, reserved: 0 });
@@ -613,8 +584,3 @@ describe.sequential("синхронизация Bazon на живой базе",
     expect(r.stats.parts).toBe(sync.PAGE_SIZE + 3);
   }, 120_000);
 });
-
-// Транзакционный клиент того же арендатора — как его видят server actions.
-function withTenantTx(tx: unknown): any { // eslint-disable-line @typescript-eslint/no-explicit-any
-  return tx;
-}

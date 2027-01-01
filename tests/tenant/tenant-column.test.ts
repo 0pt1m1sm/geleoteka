@@ -51,6 +51,8 @@ const BORN_MULTI_TENANT = new Set([
   "ProductCardConfig",
   // Правила доноров → справочник кузовов (миграция 20261222120000_donor_vehicle_rules).
   "DonorVehicleRule",
+  // Брони деталей (миграция 20270101120000_stock_without_wms).
+  "PartHold",
 ]);
 
 describe("колонка арендатора в схеме", () => {
@@ -141,10 +143,13 @@ describe("миграция колонки арендатора", () => {
     // Ради этого ключа всё и делалось: одна колонка — пометка, которую код
     // может проставить неверно; ключ (родитель + арендатор) делает привязку к
     // чужому родителю невозможной на уровне базы.
-    const children = readFileSync(
-      join(process.cwd(), "prisma/migrations/20260902040000_tenant_id_on_children/migration.sql"),
-      "utf8",
-    );
+    const children = [
+      "20260902040000_tenant_id_on_children",
+      // Дочерние таблицы, заведённые уже мультиарендными, — в своих миграциях.
+      "20270101120000_stock_without_wms",
+    ]
+      .map((name) => readFileSync(join(process.cwd(), `prisma/migrations/${name}/migration.sql`), "utf8"))
+      .join("\n");
     const missed = Object.entries(MODEL_CLASSIFICATION)
       .filter(([, e]) => e.kind === "TENANT_CHILD")
       .map(([name]) => ({ model: name, table: tableNameOf(name) }))

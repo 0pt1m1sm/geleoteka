@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { getSession } from "@/lib/auth";
-import { releasePartLinesForEstimate } from "@/lib/fulfillment/reservations";
+import { releaseEstimateParts } from "@/lib/stock/holds";
 import { dispatchFulfillment } from "@/lib/crm/public";
 import { tokensMatch } from "@/lib/tokens";
 import {
@@ -80,7 +80,6 @@ export async function customerApproveEstimate(
   const isValidGuest = tokensMatch(claimToken, est.deal.claimToken);
   if (!isOwner && !isValidGuest) return { error: "Нет доступа к этой смете" };
 
-  const actor = session?.id;
   const now = new Date();
   const raced = await db.$transaction(async (tx) => {
     // Serialize approvals on this deal so the fulfillment-existence read is fresh.
@@ -103,7 +102,7 @@ export async function customerApproveEstimate(
     })) as Array<{ id: string }>;
     for (const o of others) {
       await tx.estimate.update({ where: { id: o.id }, data: { stage: "SUPERSEDED" } });
-      await releasePartLinesForEstimate(tx, o.id, actor);
+      await releaseEstimateParts(tx, o.id);
     }
 
     // Auto-create the channel's fulfillment if absent (fresh existence read).
@@ -208,7 +207,7 @@ export async function customerDeclineEstimate(
       data: { stage: "DECLINED", declinedAt: now, declineReason: trimmed },
     });
     if (won.count === 0) return true;
-    await releasePartLinesForEstimate(tx, estimateId, session?.id);
+    await releaseEstimateParts(tx, estimateId);
     await publishEstimateCustomerDeclined(
       tx as unknown as StaffNotificationPublishTx,
       {

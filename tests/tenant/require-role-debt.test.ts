@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
  * Снижая долг, обновите число здесь же — тогда планка опускается и обратно
  * не поднимется.
  */
-const CEILING = 209;
+const CEILING = 153;
 
 function countRequireRoleCallSites(): number {
   // grep возвращает 1, когда совпадений нет: для нас это не ошибка, а ноль.

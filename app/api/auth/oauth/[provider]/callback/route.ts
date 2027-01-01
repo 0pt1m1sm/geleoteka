@@ -28,7 +28,6 @@ function readCookie(request: Request, name: string): string | null {
 
 function landingFor(permissionRole: string): string {
   if (permissionRole === "ADMIN" || permissionRole === "MANAGER") return "/admin";
-  if (permissionRole === "WAREHOUSE_WORKER") return "/admin/warehouse";
   return "/cabinet";
 }
 

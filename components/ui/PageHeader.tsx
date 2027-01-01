@@ -10,7 +10,7 @@ export interface PageHeaderProps {
   actions?: ReactNode;
   /** Layout: "left" (admin/portal default) or "center" (public marketing default). */
   align?: "left" | "center";
-  /** Optional "back" link rendered above the eyebrow (e.g. "/admin/warehouse"). */
+  /** Optional "back" link rendered above the eyebrow (e.g. "/admin/parts"). */
   backHref?: string;
   /** Label for the back link (defaults to "Назад"). Only used when backHref is set. */
   backLabel?: string;

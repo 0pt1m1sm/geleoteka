@@ -1,20 +1,11 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { duplicateNewPartWhere, newPartSku } from "@/lib/part-sku";
-import {
-  ambiguousCodeMessage,
-  prismaPartCodePort,
-  resolvePartIdByCode,
-  scanSourceFor,
-} from "@/lib/parts/resolve-part-code";
 import { slugify } from "@/lib/slug";
-import { lookupByCode, parseScanCode } from "@/lib/wms/public";
-import { TENANT_KEY, actorId, defaultWarehouseId } from "@/lib/wms-host";
-import { applyUndoReceive, isReceivingStatus, type ReceiveResult } from "@/lib/warehouse/receive";
-import { applyScanReceiveOrderLine } from "@/lib/warehouse/scan-receive";
-import { wmsErrorMessage } from "@/lib/warehouse/wms-error-message";
+import { isReceivingStatus, receiveOrderLine, undoReceiveOrderLine, type ReceiveResult } from "@/lib/suppliers/receive";
 import {
   allocateLandedCost,
   isWithinLandedCostBounds,
@@ -130,7 +121,7 @@ function validateOrderInput(input: CreateOrderInput): string | null {
 
 /**
  * Resolve input lines (a NEW_PART line creates a DRAFT catalog Part — hidden in
- * the shop: isActive=false, price=0 — plus its StockItem, then stores as a PART
+ * the shop: isActive=false, price=0 — then stores as a PART
  * line) and the server-authoritative landed cost (auto weight derived from DB
  * Part.weightGrams, NOT from the client). Throws OrderValidationError inside
  * the caller's transaction. Shared by create and full-edit.
@@ -172,7 +163,6 @@ async function resolveLinesAndCost(
         data: { slug, article, sku, name, price: 0, isActive: false, referenceId },
         select: { id: true },
       })) as { id: string };
-      await tx.stockItem.create({ data: { partId: part.id, tenantKey: TENANT_KEY, warehouseId: await defaultWarehouseId(tx) } });
       type = "PART";
       partId = part.id;
       description = name;
@@ -260,20 +250,19 @@ function orderDataFields(
  * GC catalog drafts created by NEW_PART lines that just lost their last
  * reference (critic m1). Conservative: delete only untouched drafts
  * (isOrphanDraftPart) — accumulation is acceptable, a wrong delete is not.
- * Runs inside the caller's transaction; StockItem/PartTrim cascade.
+ * Runs inside the caller's transaction; PartTrim cascades.
  */
 async function gcOrphanDraftParts(tx: TxClient, partIds: Array<string | null>): Promise<void> {
   for (const partId of partIds) {
     if (!partId) continue;
     const part = (await tx.part.findUnique({
       where: { id: partId },
-      select: { isActive: true, price: true },
-    })) as { isActive: boolean; price: number } | null;
+      select: { isActive: true, price: true, onHand: true },
+    })) as { isActive: boolean; price: number; onHand: number } | null;
     if (!part) continue;
-    const [movementCount, placedAgg, otherSupplierLineCount, estimateLineCount, partLineCount, partOrderItemCount] =
+    const [holdCount, otherSupplierLineCount, estimateLineCount, partLineCount, partOrderItemCount] =
       await Promise.all([
-        tx.stockMovement.count({ where: { item: { partId } } }),
-        tx.stockBin.aggregate({ where: { item: { partId } }, _sum: { quantity: true } }),
+        tx.partHold.count({ where: { partId } }),
         tx.supplierOrderItem.count({ where: { partId } }),
         tx.estimateLine.count({ where: { partId } }),
         tx.partLine.count({ where: { partId } }),
@@ -282,8 +271,8 @@ async function gcOrphanDraftParts(tx: TxClient, partIds: Array<string | null>): 
     const orphan = isOrphanDraftPart({
       isActive: part.isActive,
       price: part.price,
-      movementCount: movementCount as number,
-      placedQty: ((placedAgg as { _sum: { quantity: number | null } })._sum.quantity ?? 0) as number,
+      onHand: part.onHand,
+      holdCount: holdCount as number,
       otherSupplierLineCount: otherSupplierLineCount as number,
       estimateLineCount: estimateLineCount as number,
       partLineCount: partLineCount as number,
@@ -472,7 +461,7 @@ export async function updateSupplierOrderStatus(
 
   // RECEIVED / PARTIALLY_RECEIVED are owned exclusively by receiving (receiveLine):
   // they are set automatically as lines are received and must NOT be settable by
-  // hand — scan-receive is the only path that raises stock.
+  // hand.
   if (isReceivingStatus(newStatus)) return;
 
   await db.supplierOrder.update({
@@ -489,128 +478,37 @@ export async function updateSupplierOrderStatus(
   });
 }
 
-/**
- * Receive `qty` of a PART line incrementally. `expectedReceived` is the
- * `receivedQuantity` the caller last saw — the optimistic-concurrency token that
- * makes a stale/replayed/concurrent submit fail closed (`{ stale: true }`).
- * Same semantics as the scanner path (applyScanReceiveOrderLine): only OPEN
- * orders are receivable (DRAFT must be placed first), and a blank cell stages
- * into ПРИЁМКА — every received unit lands in a bin. Receiving is the
- * storekeeper's job: WAREHOUSE_WORKER is allowed alongside admin/manager
- * (mirrors scanReceiveOrderLine in app/actions/warehouse.ts).
- */
+/** «Пришло qty штук» по строке заказа. Что при этом с остатком — lib/suppliers/receive.ts. */
 export async function receiveLine(
   orderId: string,
   lineId: string,
   qty: number,
   expectedReceived: number,
-  location?: string
 ): Promise<ReceiveResult> {
-  // Через шов изоляции: арендатор проставляется в данные и в условие.
-  const db = await tenantDb();
-  const session = await requireRole(["ADMIN", "MANAGER", "WAREHOUSE_WORKER"]);
-  if (!Number.isInteger(qty) || qty <= 0) return { error: "Количество должно быть положительным" };
-  if (!Number.isInteger(expectedReceived) || expectedReceived < 0) {
-    return { error: "Некорректное состояние позиции" };
-  }
-  try {
-    return await db.$transaction((tx) =>
-      applyScanReceiveOrderLine(tx, {
-        orderId,
-        lineId,
-        qty,
-        expectedReceived,
-        location: location ?? "",
-        actorId: actorId(session),
-      })
-    );
-  } catch (e) {
-    const msg = wmsErrorMessage(e);
-    if (msg) return { error: msg };
-    throw e; // genuine DB error — surface it, don't mask
-  }
+  return changeReceived(receiveOrderLine, { orderId, lineId, qty, expectedReceived });
 }
 
-/**
- * Сторно приёмки: reverse `qty` of an erroneously received PART line —
- * receivedQuantity decrement (CAS on `expectedReceived`), stock drop via a
- * RECEIPT_REVERSAL movement and optional bin removal, one atomic transaction.
- * Deliberately NOT available to WAREHOUSE_WORKER — undo is a manager decision.
- */
+/** Отменить ошибочную отметку о приёмке. */
 export async function undoReceiveLine(
   orderId: string,
   lineId: string,
   qty: number,
   expectedReceived: number,
-  location?: string
 ): Promise<ReceiveResult> {
-  // Через шов изоляции: арендатор проставляется в данные и в условие.
-  const db = await tenantDb();
-  const session = await requireRole(["ADMIN", "MANAGER"]);
-  if (!Number.isInteger(qty) || qty <= 0) return { error: "Количество должно быть положительным" };
-  if (!Number.isInteger(expectedReceived) || expectedReceived <= 0) {
-    return { error: "Некорректное состояние позиции" };
-  }
-  try {
-    return await db.$transaction((tx) =>
-      applyUndoReceive(tx, { orderId, lineId, qty, expectedReceived, location, actorId: actorId(session) })
-    );
-  } catch (e) {
-    const msg = wmsErrorMessage(e);
-    if (msg) return { error: msg };
-    throw e; // genuine DB error — surface it, don't mask
-  }
+  return changeReceived(undoReceiveOrderLine, { orderId, lineId, qty, expectedReceived });
 }
 
-/**
- * Resolve a scanned code (barcode/gtin via the WMS core, else article via the
- * host catalog) to a PART line on this order, then receive `qty` of it. Passes
- * the line's current `receivedQuantity` as `expectedReceived`.
- */
-export async function scanReceiveLine(
-  orderId: string,
-  code: string,
-  qty: number = 1,
-  location?: string
-): Promise<ReceiveResult & { matchedLineId?: string }> {
+async function changeReceived(
+  apply: typeof receiveOrderLine,
+  input: Parameters<typeof receiveOrderLine>[1],
+): Promise<ReceiveResult> {
+  await requireRole(["ADMIN", "MANAGER"]);
+  if (!Number.isInteger(input.qty) || input.qty <= 0) return { error: "Количество должно быть положительным" };
+  if (!Number.isInteger(input.expectedReceived) || input.expectedReceived < 0) return { error: "Некорректное состояние позиции" };
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
-  await requireRole(["ADMIN", "MANAGER", "WAREHOUSE_WORKER"]);
-  const trimmed = (code ?? "").trim();
-  if (!trimmed) return { error: "Пустой код" };
-  if (!Number.isInteger(qty) || qty <= 0) return { error: "Количество должно быть положительным" };
-
-  // Resolve code → itemId, mirroring app/api/stock/lookup/route.ts.
-  // Типизированную этикетку надо распарсить: без этого «WMS:PART:<sku>» не
-  // резолвится ничем, а голый артикул с б/у соседом отдаёт «отсканируйте
-  // этикетку» — обе двери закрыты, позицию невозможно принять.
-  const parsedCode = parseScanCode(trimmed);
-  const scanId = parsedCode.type === "PART" || parsedCode.type === "RAW" ? parsedCode.id : trimmed;
-  const view = await lookupByCode(db, scanId, await defaultWarehouseId(db), TENANT_KEY);
-  let itemId = view?.itemId ?? null;
-  if (!itemId) {
-    // Единый резолвер вместо findFirst по артикулу: он больше не уникален, а
-    // «первая попавшаяся» строка здесь означала бы приёмку в чужую позицию.
-    // Фильтр isActive убран сознательно — он всё равно не различал варианты
-    // (б/у экземпляр активен), а снятый с витрины товар принимать надо.
-    const r = await resolvePartIdByCode(
-      prismaPartCodePort(db),
-      scanId,
-      scanSourceFor(parsedCode.type),
-    );
-    if (r.status === "ambiguous") return { error: ambiguousCodeMessage(r.article, r.count) };
-    itemId = r.status === "found" ? r.partId : null;
-  }
-  if (!itemId) return { error: "Код не найден" };
-
-  const lines = (await db.supplierOrderItem.findMany({
-    where: { orderId, type: "PART", partId: itemId },
-    select: { id: true, quantity: true, receivedQuantity: true },
-  })) as Array<{ id: string; quantity: number; receivedQuantity: number }>;
-  if (lines.length === 0) return { error: "Эта позиция не в заказе" };
-
-  const target = lines.find((l) => l.receivedQuantity < l.quantity) ?? lines[0];
-  const res = await receiveLine(orderId, target.id, qty, target.receivedQuantity, location);
-  return { ...res, matchedLineId: target.id };
+  const result = await db.$transaction((tx) => apply(tx, input));
+  // Свежая страница приходит вместе с ответом — без второго запроса с клиента.
+  revalidatePath(`/admin/suppliers/orders/${input.orderId}`);
+  return result;
 }
-

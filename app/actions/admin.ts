@@ -5,8 +5,7 @@ import { requireRole } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { REPAIR_ORDER_STATUS_LABELS } from "@/lib/utils";
-import { consumeApprovedEstimateParts, type IssuedExternally } from "@/lib/fulfillment/consume-parts";
-import { actorId } from "@/lib/wms-host";
+import { issueApprovedEstimateParts, type IssuedExternally } from "@/lib/stock/holds";
 import { parseDatetimeLocalInput } from "@/lib/timezone";
 import { applyReschedule, type ReschedulePort } from "@/lib/scheduling/reschedule";
 import { deleteOrphanImages } from "@/lib/uploads";
@@ -24,8 +23,7 @@ export async function updateRepairOrderStatus(
     updateData.completedAt = new Date();
   }
 
-  // Detect the entry into COMPLETED so parts are consumed exactly once
-  // (recordMovement's idempotency key also guards a re-fire).
+  // Детали уходят при закрытии наряда; повторное закрытие ничего не отдаёт.
   const prior = (await db.repairOrder.findUnique({
     where: { id: repairOrderId },
     select: { status: true, dealId: true },
@@ -38,11 +36,11 @@ export async function updateRepairOrderStatus(
   await db.$transaction(async (tx) => {
     await tx.repairOrder.update({ where: { id: repairOrderId }, data: updateData });
     if (enteringCompleted && prior) {
-      issued = await consumeApprovedEstimateParts(tx, {
+      issued = await issueApprovedEstimateParts(tx, {
         dealId: prior.dealId,
-        sourceType: "RepairOrder",
-        sourceId: repairOrderId,
-        actorId: actorId(session),
+        documentType: "RepairOrder",
+        documentId: repairOrderId,
+        actorId: session.id,
       });
     }
   });

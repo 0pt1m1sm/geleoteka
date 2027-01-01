@@ -35,7 +35,6 @@ const ISSUE_LABEL: Record<string, string> = {
   PRICE_FRACTIONAL: "Цена с копейками",
   DUPLICATE_NEW_ARTICLE: "Дубль нового товара",
   CONDITION_CHANGED: "Сменилось состояние",
-  BINS_EXCEED_STOCK: "Разложено больше остатка",
   WRITE_FAILED: "Не удалось записать",
   MASS_DISAPPEARANCE: "Массовое исчезновение",
   STORAGE_MISSING: "Склад не найден",
@@ -186,7 +185,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
             <p>
-              Склад этих товаров — Bazon. Сайт у себя их не списывает, а <b>держит бронь</b>, чтобы деталь не купили второй раз:
+              Остаток этих товаров ведёт Bazon. Сайт его не уменьшает, а <b>держит бронь</b>, чтобы деталь не купили второй раз:
             </p>
             <ol className="list-decimal pl-5 space-y-1">
               <li>заказ на сайте или строка сметы бронирует деталь;</li>
@@ -315,8 +314,8 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
           <CardHeader>
             <CardTitle>Отключение</CardTitle>
             <CardDescription>
-              Отзывает токены и стирает логин и пароль. Товары, остатки и история остаются, а вести их дальше будет склад сайта: цены,
-              приёмка и списание снова доступны. Отданные детали, которые не успели списать в Bazon, спишутся у нас. Перед отключением
+              Отзывает токены и стирает логин и пароль. Товары, остатки и история остаются, а цены и количество
+              дальше правятся на сайте, в карточке товара. Отданные детали, которые не успели списать в Bazon, спишутся у нас. Перед отключением
               закройте наряды и заказы, продажа по которым уже внесена в Bazon, — иначе деталь спишется дважды. Фото товаров хранятся на
               серверах Bazon: если закрыть аккаунт, они пропадут с сайта.
             </CardDescription>

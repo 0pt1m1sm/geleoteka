@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui";
 import { confirmBazonWriteOff } from "@/app/actions/bazon";
-import { listPendingWriteOffs } from "@/lib/fulfillment/external-stock";
+import { listPendingWriteOffs } from "@/lib/stock/holds";
 import { formatDateTime } from "@/lib/i18n/format";
 import { tenantLocale } from "@/lib/i18n/server";
 import { tenantDb } from "@/lib/tenant/scoped-db";
@@ -24,7 +24,7 @@ export async function ExternalWriteOffs({ canConfirm }: { canConfirm: boolean })
       <CardContent>
         <ul className="space-y-2">
           {pending.map((p) => (
-            <li key={p.sourceId} className="flex flex-wrap items-start justify-between gap-3 border-t border-[var(--border)] pt-2 text-sm">
+            <li key={p.id} className="flex flex-wrap items-start justify-between gap-3 border-t border-[var(--border)] pt-2 text-sm">
               <div>
                 <Link href={`/admin/parts/${p.partId}`} className="font-medium hover:underline">
                   {p.name}
@@ -43,7 +43,7 @@ export async function ExternalWriteOffs({ canConfirm }: { canConfirm: boolean })
               </div>
               {canConfirm ? (
                 <form action={confirmBazonWriteOff}>
-                  <input type="hidden" name="sourceId" value={p.sourceId} />
+                  <input type="hidden" name="holdId" value={p.id} />
                   <button type="submit" className="btn btn-ghost text-xs">
                     Уже списано
                   </button>

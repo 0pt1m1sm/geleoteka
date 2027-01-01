@@ -121,6 +121,7 @@ export const MODEL_CLASSIFICATION: Readonly<Record<string, ModelClassification>>
   PartOrderItem: C("PartShipment"),
   SupplierOrderItem: C("SupplierOrder"),
   PartTrim: C("Part", "связка товара с комплектацией: сам товар принадлежит сервису"),
+  PartHold: C("Part", "бронь без товара не существует"),
   StockItem: C("Warehouse"),
   StockMovement: C("StockItem"),
   StockBin: C("Warehouse"),

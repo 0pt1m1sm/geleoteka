@@ -24,9 +24,8 @@ import {
 } from "@/lib/integrations/bazon/catalog";
 import { parseCharDictionary } from "@/lib/integrations/bazon/fields";
 import { changeBazonMode, type ModeChange } from "@/lib/integrations/bazon/mode";
-import { confirmWriteOff } from "@/lib/fulfillment/external-stock";
+import { confirmWriteOff } from "@/lib/stock/holds";
 import { requireRole } from "@/lib/auth";
-import { actorId } from "@/lib/wms-host";
 import { PROCESS_LEASE_OWNER, bazonTransport, loadBazonConnection } from "@/lib/integrations/bazon/runtime";
 
 const PAGE = "/admin/settings/bazon";
@@ -197,7 +196,7 @@ export async function saveBazonSettings(_prev: BazonActionState | null, formData
 function takeoverText(change: ModeChange): string {
   if (!change.takeover) return "";
   const n = change.takeover.consumed;
-  return ` Остатки теперь ведёт склад сайта: приёмка, корректировка и списание этих товаров снова доступны.${
+  return ` Цены и остатки этих товаров теперь правятся на сайте, в карточке товара.${
     n ? ` Списано у нас отданных деталей, которые не успели списать в Bazon: ${n}.` : ""
   }`;
 }
@@ -221,7 +220,6 @@ export async function setBazonMode(_prev: BazonActionState | null, formData: For
     connectionId: conn.id,
     to: mode,
     data: mode === "SHADOW" || mode === "READ_APPLY" ? { syncRequestedAt: new Date(), nextAttemptAt: null } : {},
-    actorId: actorId(session),
   });
   await recordAudit({
     actor: session,
@@ -296,7 +294,6 @@ export async function disconnectBazon(): Promise<BazonActionState> {
       accessExpiresAt: null,
       syncRequestedAt: null,
     },
-    actorId: actorId(session),
   });
   await recordAudit({
     actor: session,
@@ -315,10 +312,10 @@ export async function disconnectBazon(): Promise<BazonActionState> {
  */
 export async function confirmBazonWriteOff(formData: FormData): Promise<void> {
   const session = await requireRole(["ADMIN", "MANAGER"]);
-  const sourceId = String(formData.get("sourceId") ?? "");
-  if (!sourceId) return;
+  const holdId = String(formData.get("holdId") ?? "");
+  if (!holdId) return;
   const db = await tenantDb();
-  const done = await db.$transaction((tx) => confirmWriteOff(tx, { sourceId, actorId: actorId(session) }));
+  const done = await db.$transaction((tx) => confirmWriteOff(tx, holdId));
   const conn = await loadBazonConnection(db);
   if (done && conn) {
     await recordAudit({
@@ -327,9 +324,9 @@ export async function confirmBazonWriteOff(formData: FormData): Promise<void> {
       targetType: "IntegrationConnection",
       targetId: conn.id,
       targetLabel: "Bazon",
-      metadata: { sourceId },
+      metadata: { holdId },
     });
   }
   revalidatePath(PAGE);
-  revalidatePath("/admin/warehouse");
+  revalidatePath("/admin/orders");
 }

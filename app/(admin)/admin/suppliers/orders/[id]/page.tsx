@@ -9,6 +9,7 @@ import { SupplierOrderStatusChanger } from "@/components/admin/SupplierOrderStat
 import { SupplierOrderReceiving, type ReceivingLine } from "@/components/admin/SupplierOrderReceiving";
 import { SupplierOrderMetaForm } from "@/components/admin/SupplierOrderMetaForm";
 import { DeleteSupplierOrderButton } from "@/components/admin/DeleteSupplierOrderButton";
+import { externallyManagedPartIds } from "@/lib/stock/holds";
 import { canDeleteOrder, canEditOrderMeta, canFullyEditOrder } from "@/lib/suppliers/order-lifecycle";
 
 interface Props {
@@ -38,7 +39,7 @@ export default async function SupplierOrderDetailPage({ params }: Props) {
           receivedQuantity: true,
           unitCost: true,
           totalCost: true,
-          part: { select: { article: true, stockItems: { select: { barcode: true } } } },
+          part: { select: { article: true } },
         },
       },
     },
@@ -46,6 +47,10 @@ export default async function SupplierOrderDetailPage({ params }: Props) {
 
   if (!order) notFound();
 
+  const inBazon = await externallyManagedPartIds(
+    db,
+    order.items.map((it: { partId: string | null }) => it.partId).filter((x: string | null): x is string => x !== null),
+  );
   const receivingLines: ReceivingLine[] = order.items.map(
     (it: {
       id: string;
@@ -56,14 +61,14 @@ export default async function SupplierOrderDetailPage({ params }: Props) {
       receivedQuantity: number;
       unitCost: number;
       totalCost: number;
-      part: { article: string | null; stockItems: Array<{ barcode: string | null }> } | null;
+      part: { article: string | null } | null;
     }) => ({
       lineId: it.id,
       type: it.type,
       partId: it.partId,
       description: it.description,
       article: it.part?.article ?? null,
-      barcode: it.part?.stockItems?.[0]?.barcode ?? null,
+      inBazon: it.partId !== null && inBazon.has(it.partId),
       ordered: it.quantity,
       received: it.receivedQuantity,
       unitCost: it.unitCost,
@@ -119,7 +124,7 @@ export default async function SupplierOrderDetailPage({ params }: Props) {
           )}
 
           {/* Items + receiving */}
-          <SupplierOrderReceiving orderId={order.id} status={order.status} lines={receivingLines} allowUndo />
+          <SupplierOrderReceiving orderId={order.id} status={order.status} lines={receivingLines} />
 
           {/* Financial summary */}
           <div>

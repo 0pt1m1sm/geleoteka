@@ -1,12 +1,12 @@
 "use server";
 
 import { replaceManualTrims } from "@/lib/parts/part-trims";
-import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged } from "@/lib/fulfillment/external-stock";
+import { EXTERNAL_STOCK_MESSAGE, isExternallyManaged, lockStockOwner, setOnHand } from "@/lib/stock/holds";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { duplicateNewPartWhere, newPartSku, nextUsedSku } from "@/lib/part-sku";
-import { syncSoldOutUsedPart, type SoldOutClient } from "@/lib/parts/sold-out";
+import { syncSoldOutUsedPart, type SoldOutClient } from "@/lib/stock/sold-out";
 import {
   isPartCondition,
   CONDITION_NOTE_MAX,
@@ -18,9 +18,6 @@ import { normalizeOem } from "@/lib/part-reference";
 import { pingIndexNow } from "@/lib/indexnow";
 import { slugify } from "@/lib/slug";
 import { deleteOrphanImages, parsePhotosFromForm } from "@/lib/uploads";
-import { recordMovement } from "@/lib/wms/public";
-import { TENANT_KEY, actorId, defaultWarehouseId } from "@/lib/wms-host";
-import { assignCodes, DuplicateCodeError } from "@/lib/warehouse/codes";
 import { MAX_WEIGHT_GRAMS } from "@/lib/suppliers/landed-cost";
 import { extractModelCodes } from "@/lib/part-reference";
 import { ensurePartReference, resolveGenerationIds } from "@/lib/part-reference-lookup";
@@ -219,8 +216,6 @@ export async function createPart(
     generationIds: [...new Set([...trimGens.map((t) => t.generationId), ...textGenIds])],
   });
 
-  // Part + its opening-balance StockItem are created atomically so a part can
-  // never exist without a stock row (which would silently lose the opening qty).
   // P2002 ловим отдельно: проверка выше и уникальный индекс — разные моменты
   // времени, поэтому гонка двух одновременных заведений одного артикула всё
   // равно доходит до индекса. Без этого пользователь получал бы необработанную
@@ -241,6 +236,7 @@ export async function createPart(
           compareAtPrice,
           weightGrams,
           isOEM,
+          onHand: quantity,
           referenceId,
           categoryId: categoryId || null,
           photos: photoUrls,
@@ -251,11 +247,6 @@ export async function createPart(
         select: { id: true },
       })) as { id: string };
 
-      // Opening balance: seed the StockItem counter directly (subsequent CHANGES
-      // go through the ledger). Every part gets a StockItem so joins/lookup resolve.
-      await tx.stockItem.create({
-        data: { partId: created.id, quantity, tenantKey: TENANT_KEY, warehouseId: await defaultWarehouseId(tx) },
-      });
       // Б/у, заведённый с нулевым остатком, попал бы на витрину активным и
       // пустым: форма ставит 1 по умолчанию, но нуля не запрещает.
       await syncSoldOutUsedPart(tx as unknown as SoldOutClient, created.id);
@@ -289,7 +280,7 @@ export async function updatePart(
 ): Promise<{ error: string | null }> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
-  const session = await requireRole(["ADMIN", "MANAGER"]);
+  await requireRole(["ADMIN", "MANAGER"]);
 
   const name = (formData.get("name") as string)?.trim();
   const price = parseInt(formData.get("price") as string);
@@ -305,8 +296,6 @@ export async function updatePart(
   // isActive несёт признак «продано», и любая правка карточки возвращала
   // проданный экземпляр в продажу. Соседнее поле isOEM написано правильно.
   const isActive = formData.get("isActive") === "on";
-  const barcode = (formData.get("barcode") as string)?.trim() || null;
-  const gtin = (formData.get("gtin") as string)?.trim() || null;
   const { ids: trimIds, error: trimErr } = await parseTrimIds(formData.get("trimIds"));
   if (trimErr) return { error: trimErr };
   // Тексты состояния редактируются, а САМО состояние — нет: от него зависит
@@ -334,11 +323,11 @@ export async function updatePart(
   if (externallyManaged) {
     const current = (await db.part.findUnique({
       where: { id: partId },
-      select: { price: true, isActive: true, stockItems: { where: { warehouseId: await defaultWarehouseId(db) }, select: { quantity: true } } },
-    })) as { price: number; isActive: boolean; stockItems: Array<{ quantity: number }> } | null;
+      select: { price: true, isActive: true, onHand: true },
+    })) as { price: number; isActive: boolean; onHand: number } | null;
     if (
       current &&
-      (current.price !== price || current.isActive !== isActive || (current.stockItems[0]?.quantity ?? 0) !== quantity)
+      (current.price !== price || current.isActive !== isActive || current.onHand !== quantity)
     ) {
       return { error: EXTERNAL_STOCK_MESSAGE };
     }
@@ -415,37 +404,11 @@ export async function updatePart(
       },
     });
 
-    // On-hand is owned by the WMS ledger. A manual quantity edit reconciles via
-    // an ADJUSTMENT movement (delta = new − current) so the ledger keeps summing
-    // to the counter. No-op when unchanged.
-    const warehouseId = await defaultWarehouseId(tx);
-    const si = (await tx.stockItem.findUnique({
-      where: { partId_warehouseId: { partId, warehouseId } },
-      select: { quantity: true },
-    })) as { quantity: number } | null;
-    const currentQty = si?.quantity ?? 0;
-    const delta = quantity - currentQty;
-    if (delta !== 0) {
-      await recordMovement(tx, {
-        item: { itemId: partId, warehouseId },
-        reason: "ADJUSTMENT",
-        qty: delta,
-        source: { type: "AdminEdit", id: null },
-        actorId: actorId(session),
-        note: "Manual stock edit",
-        tenantKey: TENANT_KEY,
-      });
-      // Ручная корректировка тоже может обнулить б/у экземпляр — например при
-      // списании брака. Правило одно на все пути изменения остатка.
-
-    }
-
-    // Безусловно, а не внутри if (delta !== 0): у проданного экземпляра
-    // остаток уже ноль, дельта нулевая, и синхронизация не запускалась бы —
-    // то есть правка карточки молча возвращала бы его на витрину.
-    await syncSoldOutUsedPart(tx as unknown as SoldOutClient, partId);
-    // Assign/clear barcode + gtin on the StockItem (per-field uniqueness).
-    await assignCodes(tx, partId, barcode, gtin);
+    // Остаток своего товара правит человек, товара Bazon — синхронизация.
+    // Владельца перепроверяем под замком: Bazon могли подключить, пока форма
+    // была открыта.
+    await lockStockOwner(tx);
+    if (!(await isExternallyManaged(tx, partId))) await setOnHand(tx, partId, quantity);
     // Только ручные связи: совместимость по донору пересчитывается сама.
     await replaceManualTrims(tx, partId, trimIds);
     if (removed.length > 0) {
@@ -455,14 +418,6 @@ export async function updatePart(
   } catch (e: unknown) {
     if (e instanceof PartValidationError) {
       return { error: e.message };
-    }
-    if (e instanceof DuplicateCodeError) {
-      return {
-        error:
-          e.field === "barcode"
-            ? "Этот штрихкод уже назначен другой позиции"
-            : "Этот GTIN уже назначен другой позиции",
-      };
     }
     throw e;
   }
