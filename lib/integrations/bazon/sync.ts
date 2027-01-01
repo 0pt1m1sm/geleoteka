@@ -17,27 +17,22 @@
  *  - мы после заведения: название и описание — Bazon их обновляет, только пока
  *    у нас их не правили (сравнение с последним применённым значением).
  *
- * Остаток: `StockItem.quantity` товара Bazon = Σ свободного остатка
- * (amount − reserved) на выбранных складах Bazon. Наш `reserved` — брони
- * заказов сайта и смет плюс отданное, но ещё не списанное в Bazon
- * (lib/fulfillment/external-stock.ts). Когда остаток в Bazon уменьшается,
- * проход гасит именно «ждёт списания»; брони он не трогает.
- * Изменение остатка идёт через журнал склада (ADJUSTMENT, источник BazonSync),
- * а не прямой записью — история движения и отчёты остаются целыми.
+ * Остаток: `Part.onHand` товара Bazon = Σ свободного остатка (amount −
+ * reserved) на выбранных складах Bazon. Что из него уже обещал сайт, хранят
+ * брони (`PartHold`, lib/stock/holds.ts): проход их не трогает, а когда остаток
+ * в Bazon уменьшился, гасит только «отдано, ждёт списания».
  */
 
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { recordMovement, binsForItem, type DbClientPort } from "@/lib/wms/public";
-import { TENANT_KEY, defaultWarehouseId } from "@/lib/wms-host";
 import { slugify } from "@/lib/slug";
 import { nextUsedSku, duplicateNewPartWhere } from "@/lib/part-sku";
 import { oemKey } from "@/lib/part-reference";
 import { BazonError, type BazonTransport, type BazonTokens } from "./client";
 import { BazonSession } from "./session";
 import { parseCharDictionary } from "./fields";
-import { settleWriteOffs } from "@/lib/fulfillment/external-stock";
+import { applyBazonStock } from "@/lib/stock/holds";
 import { applyDonorFitments, type FitmentStats } from "@/lib/parts/donor-fitment-sync";
 import {
   parseProductsPage,
@@ -55,7 +50,6 @@ type Db = any;
 export const PAGE_SIZE = 500;
 const MAX_PAGES = 400;
 export const LEASE_MS = 15 * 60_000;
-export const SYNC_SOURCE_TYPE = "BazonSync";
 /** Больше этой доли связанных товаров «пропало» за проход — не снимаем, а зовём человека. */
 const MASS_DISAPPEARANCE_SHARE = 0.2;
 const MASS_DISAPPEARANCE_MIN = 5;
@@ -172,43 +166,13 @@ class SyncStopped extends Error {}
 /**
  * Каждая запись прохода подтверждает, что рабочий режим ещё включён, и держит
  * это до конца своей транзакции. Без проверки проход, начатый до отключения,
- * ещё минуты переписывал бы остатки, которыми уже распоряжается наш склад.
+ * ещё минуты переписывал бы остатки, которыми уже распоряжаемся мы.
  */
 async function assertStillApplying(tx: Db, connectionId: string): Promise<void> {
   const rows = (await tx.$queryRaw`
     SELECT mode::text AS mode FROM "IntegrationConnection" WHERE id = ${connectionId} FOR SHARE
   `) as Array<{ mode: string }>;
   if (rows[0]?.mode !== "READ_APPLY") throw new SyncStopped();
-}
-
-/** Привести остаток товара к цели через журнал склада. Возвращает дельту или null, если пропущено. */
-async function convergeStock(
-  tx: Db,
-  ctx: { partId: string; target: number; runId: string; externalId: string; connectionId: string; now: Date },
-): Promise<{ delta: number } | { blocked: true }> {
-  const warehouseId = await defaultWarehouseId(tx as DbClientPort);
-  // Строка остатка под замком: оформление заказа (брони) и проход не
-  // пересекаются на одном товаре.
-  const locked = (await tx.$queryRaw`
-    SELECT quantity FROM "StockItem"
-    WHERE "partId" = ${ctx.partId} AND "warehouseId" = ${warehouseId}
-    FOR UPDATE
-  `) as Array<{ quantity: number }>;
-  const current = locked[0]?.quantity ?? 0;
-  const delta = ctx.target - current;
-  if (delta === 0) return { delta: 0 };
-  const { placed } = await binsForItem(tx as DbClientPort, ctx.partId, warehouseId, TENANT_KEY);
-  if (ctx.target < placed) return { blocked: true };
-  await recordMovement(tx as DbClientPort, {
-    item: { itemId: ctx.partId, warehouseId },
-    reason: "ADJUSTMENT",
-    qty: delta,
-    source: { type: SYNC_SOURCE_TYPE, id: `${ctx.runId}:${ctx.externalId}` },
-    note: "Синхронизация с Bazon",
-    tenantKey: TENANT_KEY,
-  });
-  if (delta < 0) await settleWriteOffs(tx, { partId: ctx.partId, warehouseId, decrease: -delta, quantity: ctx.target });
-  return { delta };
 }
 
 interface ApplyOutcome {
@@ -289,27 +253,23 @@ async function applyOne(
         return { action: changes.length ? "updated" : "unchanged", stockDelta: 0, changes };
       }
       let stockDelta = 0;
-      let blocked = false;
       await db.$transaction(async (tx: Db) => {
         await assertStillApplying(tx, ctx.connectionId);
         if (Object.keys(data).length) await tx.part.update({ where: { id: part.id }, data });
-        const r = await convergeStock(tx, { partId: part.id, target: plan.stock, runId: ctx.runId, externalId: plan.externalId, connectionId: ctx.connectionId, now: ctx.now });
-        if ("blocked" in r) blocked = true;
-        else stockDelta = r.delta;
+        stockDelta = await applyBazonStock(tx, part.id, plan.stock);
         await tx.externalLink.update({
           where: { id: link.id },
           data: {
             status: "ACTIVE",
             lastSeenAt: ctx.now,
             applied: {
-              hash: blocked ? null : hash,
+              hash,
               name: name ?? applied.name ?? part.name,
               description: description !== undefined ? description : (applied.description ?? part.description ?? null),
             },
           },
         });
       });
-      if (blocked) return { issue: "BINS_EXCEED_STOCK", message: "Товар разложен по ячейкам больше, чем остаток в Bazon — остаток не изменён" };
       if (stockDelta) changes.push(`остаток ${stockDelta > 0 ? "+" : ""}${stockDelta}`);
       return { action: changes.length ? "updated" : "unchanged", stockDelta, changes };
     }
@@ -345,7 +305,6 @@ async function applyOne(
   }
 
   let stockDelta = 0;
-  let blocked = false;
   await db.$transaction(async (tx: Db) => {
     await assertStillApplying(tx, ctx.connectionId);
     let partId: string;
@@ -390,12 +349,7 @@ async function applyOne(
       })) as { id: string };
       partId = created.id;
     }
-    const warehouseId = await defaultWarehouseId(tx as DbClientPort);
-    const si = await tx.stockItem.findUnique({ where: { partId_warehouseId: { partId, warehouseId } }, select: { id: true } });
-    if (!si) await tx.stockItem.create({ data: { partId, quantity: 0, tenantKey: TENANT_KEY, warehouseId } });
-    const r = await convergeStock(tx, { partId, target: plan.stock, runId: ctx.runId, externalId: plan.externalId, connectionId: ctx.connectionId, now: ctx.now });
-    if ("blocked" in r) blocked = true;
-    else stockDelta = r.delta;
+    stockDelta = await applyBazonStock(tx, partId, plan.stock);
     await tx.externalLink.create({
       data: {
         connectionId: ctx.connectionId,
@@ -404,11 +358,10 @@ async function applyOne(
         externalId: plan.externalId,
         status: "ACTIVE",
         lastSeenAt: ctx.now,
-        applied: { hash: blocked ? null : hash, name: plan.name, description: plan.description },
+        applied: { hash, name: plan.name, description: plan.description },
       },
     });
   });
-  if (blocked) return { issue: "BINS_EXCEED_STOCK", message: "Принятый товар разложен по ячейкам больше, чем остаток в Bazon — остаток не изменён" };
   return { action: adoptId ? "adopted" : "created", stockDelta, changes: [`остаток ${plan.stock}`] };
 }
 
@@ -443,7 +396,7 @@ async function handleMissing(
     await db.$transaction(async (tx: Db) => {
       await assertStillApplying(tx, ctx.connectionId);
       await tx.part.updateMany({ where: { id: l.localId }, data: { isActive: false } });
-      await convergeStock(tx, { partId: l.localId, target: 0, runId: ctx.runId, externalId: l.externalId, connectionId: ctx.connectionId, now: ctx.now });
+      await applyBazonStock(tx, l.localId, 0);
       // Отпечаток сбрасываем (при возвращении товар применится целиком), а
       // последние значения названия и описания храним: правки у нас не
       // должны перетереться, когда товар вернётся из архива.
@@ -538,13 +491,13 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
           })) as LinkRow[])
         : [];
       const linkByExt = new Map(links.map((l) => [l.externalId, l]));
-      const stockRows = links.length
-        ? ((await db.stockItem.findMany({
-            where: { partId: { in: links.map((l) => l.localId) }, warehouseId: await defaultWarehouseId(db as DbClientPort) },
-            select: { partId: true, quantity: true, part: { select: { isActive: true } } },
-          })) as Array<{ partId: string; quantity: number; part: { isActive: boolean } }>)
+      const localParts = links.length
+        ? ((await db.part.findMany({
+            where: { id: { in: links.map((l) => l.localId) } },
+            select: { id: true, onHand: true, isActive: true },
+          })) as Array<{ id: string; onHand: number; isActive: boolean }>)
         : [];
-      const stockByPart = new Map(stockRows.map((s) => [s.partId, s]));
+      const localById = new Map(localParts.map((p) => [p.id, p]));
 
       for (const product of parsed.products) {
         for (const k of Object.keys(product.fields)) if (seenFields.size < 300) seenFields.add(k);
@@ -570,14 +523,14 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
         }
 
         const link = linkByExt.get(externalId) ?? null;
-        const local = link ? stockByPart.get(link.localId) : undefined;
+        const local = link ? localById.get(link.localId) : undefined;
         if (
           link &&
           link.status === "ACTIVE" &&
           (link.applied as { hash?: unknown } | null)?.hash === fingerprint(plan) &&
           local &&
-          local.quantity === plan.stock &&
-          local.part.isActive === plan.sellable
+          local.onHand === plan.stock &&
+          local.isActive === plan.sellable
         ) {
           stats.unchanged += 1;
           continue;
@@ -594,7 +547,7 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
           else stats.unchanged += 1;
           const stockChanged = outcome.stockDelta !== 0 || (!link && plan.stock !== 0);
           if (stockChanged) stats.stockChanged += 1;
-          if (!plan.sellable && link && local?.part.isActive) stats.hidden += 1;
+          if (!plan.sellable && link && local?.isActive) stats.hidden += 1;
           if (outcome.changes.length && stats.sample.length < SAMPLE_LIMIT) {
             stats.sample.push({ externalId, name: plan.name.slice(0, 80), action: outcome.action, changes: outcome.changes.slice(0, 6) });
           }

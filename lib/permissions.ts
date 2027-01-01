@@ -3,7 +3,7 @@
  * "ADMIN")` scattered through 72 files.
  *
  * A permission names a SECTION, because that is the unit an owner actually
- * reasons about — "who may open Склад", not "who may call updateStockBin". The
+ * reasons about — "who may open Запчасти", not "who may call updatePart". The
  * finer-grained checks stay where they are; this is the layer that decides
  * whether the door opens at all, and it is the layer worth putting in front of
  * a person to edit.
@@ -11,7 +11,7 @@
  * `ROLE_DEFAULTS` reproduces the hardcoded behaviour exactly as it stood on
  * 2026-07-31, so turning the system on changes nothing until somebody edits a
  * role. In particular MASTER gets nothing: the proxy admitted only
- * MANAGER/ADMIN (and WAREHOUSE_WORKER on the warehouse), and quietly handing
+ * MANAGER/ADMIN, and quietly handing
  * masters the admin panel is not a migration, it is a new decision — one an
  * admin can now make on the roles page instead of in a deploy.
  *
@@ -23,7 +23,6 @@ export const PERMISSIONS = [
   "dashboard.view",
   "service.manage",
   "parts.manage",
-  "warehouse.manage",
   "rentals.manage",
   "crm.manage",
   "notifications.view",
@@ -61,14 +60,9 @@ export const PERMISSION_META: Readonly<Record<Permission, PermissionMeta>> = {
     detail: "Записи, календарь, каталог услуг",
     group: "Работа",
   },
-  "warehouse.manage": {
-    label: "Склад",
-    detail: "Приёмка, размещение, отбор, инвентаризация",
-    group: "Работа",
-  },
   "parts.manage": {
     label: "Запчасти",
-    detail: "Каталог, заказы клиентов, поставщики, модели",
+    detail: "Каталог, остатки, заказы клиентов, поставщики, модели",
     group: "Продажи",
   },
   "rentals.manage": {
@@ -134,7 +128,6 @@ export const ROLE_DEFAULTS: Readonly<Record<string, readonly Permission[]>> = {
   MANAGER: [
     "dashboard.view",
     "service.manage",
-    "warehouse.manage",
     "parts.manage",
     "rentals.manage",
     "crm.manage",
@@ -143,7 +136,7 @@ export const ROLE_DEFAULTS: Readonly<Record<string, readonly Permission[]>> = {
     "users.manage",
   ],
   MASTER: [],
-  WAREHOUSE_WORKER: ["warehouse.manage"],
+  WAREHOUSE_WORKER: [],
   CLIENT: [],
   NONE: [],
 };
@@ -155,17 +148,16 @@ export const EDITABLE_ROLES = ["MANAGER", "MASTER", "WAREHOUSE_WORKER"] as const
  * Which permission a path under /admin demands.
  *
  * Longest prefix wins, matched on segment boundaries so a future
- * `/admin/warehouse-reports` does not inherit `/admin/warehouse`.
+ * `/admin/parts-reports` does not inherit `/admin/parts`.
  *
  * An unmapped /admin path falls back to `dashboard.view`, which doubles as
  * "may open the admin panel at all". Failing closed matters here: before this
  * existed the proxy admitted only MANAGER/ADMIN to every /admin route, so
- * returning null for a route somebody forgot to map would hand a warehouse
- * worker a page they were never meant to see. A path outside /admin is not this
+ * returning null for a route somebody forgot to map would hand a
+ * limited role a page it was never meant to see. A path outside /admin is not this
  * function's business and returns null.
  */
 const PATH_PERMISSIONS: ReadonlyArray<readonly [string, Permission]> = [
-  ["/admin/warehouse", "warehouse.manage"],
   ["/admin/notifications/operations", "notifications.manage"],
   ["/admin/notifications", "notifications.view"],
   ["/admin/roles", "roles.manage"],

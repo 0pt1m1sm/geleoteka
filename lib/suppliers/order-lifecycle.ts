@@ -55,8 +55,8 @@ export function canForceDeleteOrder(permissionRole: string): boolean {
 export interface DraftPartRefCounts {
   isActive: boolean;
   price: number;
-  movementCount: number;
-  placedQty: number;
+  onHand: number;
+  holdCount: number;
   otherSupplierLineCount: number;
   estimateLineCount: number;
   partLineCount: number;
@@ -73,8 +73,8 @@ export function isOrphanDraftPart(c: DraftPartRefCounts): boolean {
   return (
     !c.isActive &&
     c.price === 0 &&
-    c.movementCount === 0 &&
-    c.placedQty === 0 &&
+    c.onHand === 0 &&
+    c.holdCount === 0 &&
     c.otherSupplierLineCount === 0 &&
     c.estimateLineCount === 0 &&
     c.partLineCount === 0 &&

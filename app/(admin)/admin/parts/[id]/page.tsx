@@ -5,8 +5,8 @@ import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { getActiveModelsWithTrims } from "@/lib/vehicle-catalog";
 import { PartEditForm } from "@/components/admin/PartEditForm";
-import { StockHistory } from "@/components/admin/StockHistory";
-import { isExternallyManaged } from "@/lib/fulfillment/external-stock";
+import { PartStock } from "@/components/admin/PartStock";
+import { isExternallyManaged } from "@/lib/stock/holds";
 import { DONOR_SOURCE } from "@/lib/parts/part-trims";
 
 interface Props {
@@ -30,7 +30,6 @@ export default async function EditPartPage({ params }: Props) {
             trim: { select: { generation: { select: { code: true, model: { select: { name: true } } } } } },
           },
         },
-        stockItems: { select: { quantity: true, barcode: true, gtin: true } },
         reference: { select: { name: true } },
       },
     }),
@@ -62,9 +61,7 @@ export default async function EditPartPage({ params }: Props) {
     price: p.price as number,
     compareAtPrice: (p.compareAtPrice as number) ?? 0,
     weightGrams: (p.weightGrams as number | null) ?? null,
-    quantity: (p.stockItems as Array<{ quantity: number }>)[0]?.quantity ?? 0,
-    barcode: (p.stockItems as Array<{ barcode: string | null }>)[0]?.barcode ?? "",
-    gtin: (p.stockItems as Array<{ gtin: string | null }>)[0]?.gtin ?? "",
+    quantity: p.onHand as number,
     isOEM: p.isOEM as boolean,
     isActive: p.isActive as boolean,
     categoryId: (p.categoryId as string) ?? "",
@@ -86,7 +83,7 @@ export default async function EditPartPage({ params }: Props) {
     <div className="max-w-2xl">
       <h1 className="text-display text-2xl font-bold mb-6">Редактировать запчасть</h1>
       <PartEditForm part={serialized} categories={cats} models={models} externallyManaged={externallyManaged} />
-      <StockHistory partId={p.id as string} />
+      <PartStock partId={p.id as string} onHand={p.onHand as number} inBazon={externallyManaged} />
     </div>
   );
 }

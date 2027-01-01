@@ -1,7 +1,6 @@
 "use server";
 
 import { tenantDb } from "@/lib/tenant/scoped-db";
-import { syncSoldOutUsedPart, type SoldOutClient } from "@/lib/parts/sold-out";
 import { getSession } from "@/lib/auth";
 import { isValidRussianPhone, normalizePhone } from "@/lib/utils";
 import {
@@ -10,12 +9,11 @@ import {
 } from "@/lib/customer-onboarding";
 import { createDeal } from "@/lib/crm/public";
 import { nextPartOrderNumber } from "@/lib/crm/public";
-import { consumeStock } from "@/lib/wms/public";
-import { TENANT_KEY, actorId, defaultWarehouseId } from "@/lib/wms-host";
 import { publishPartsOrderCreated } from "@/lib/staff-notifications/business-events";
 import type { StaffNotificationPublishTx } from "@/lib/staff-notifications/publish";
 import { SITE_URL } from "@/lib/site-url";
-import { externallyManagedPartIds, holdForOrder, lockStockOwner } from "@/lib/fulfillment/external-stock";
+import { availableStock, STOCK_SELECT, type StockFields } from "@/lib/stock/available";
+import { holdForOrder, lockAvailable } from "@/lib/stock/holds";
 
 interface OrderInput {
   items: { partId: string; quantity: number }[];
@@ -70,15 +68,15 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
     const partIds = items.map((i) => i.partId);
     const parts = await db.part.findMany({
       where: { id: { in: partIds } },
-      include: { stockItems: { select: { quantity: true, reserved: true } } },
+      select: { id: true, name: true, price: true, ...STOCK_SELECT },
     });
 
     const partMap = new Map(parts.map((p: Record<string, unknown>) => [p.id as string, p]));
 
     // Merge duplicate cart lines for the same part. Two rows with the same
-    // partId map to ONE consumption source triple (PartShipment:order:partId),
-    // so the second consume is an idempotent no-op and the order ships short
-    // (audit finding H3). Merging keeps one line per part with summed qty.
+    // partId map to ONE hold (order, part), so the second would overwrite the
+    // first and the order ships short (audit finding H3). Merging keeps one
+    // line per part with summed qty.
     const mergedItems = Array.from(
       items.reduce(
         (m, i) => m.set(i.partId, (m.get(i.partId) ?? 0) + i.quantity),
@@ -95,14 +93,13 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
       if (!part) return { success: false, error: `Запчасть не найдена` };
 
       const price = part.price as number;
-      const si = (part.stockItems as Array<{ quantity: number; reserved: number }>)[0] ?? null;
-      const stock = si ? si.quantity - si.reserved : 0;
+      const stock = availableStock(part as unknown as StockFields);
 
       // Fast pre-check for good UX (fail early). NOT authoritative — the
       // binding availability check runs inside the transaction below with a
       // row lock, because this read is outside any tx (audit finding H1).
       if (stock < item.quantity) {
-        return { success: false, error: `${part.name as string}: недостаточно на складе (${stock} шт.)` };
+        return { success: false, error: `${part.name as string}: недостаточно в наличии (${stock} шт.)` };
       }
 
       total += price * item.quantity;
@@ -130,7 +127,7 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
       }),
     });
 
-    // Create order + decrement stock in transaction
+    // Create order + hold stock in transaction
     const order = await db.$transaction(async (tx) => {
       const orderNumber = await nextPartOrderNumber(tx);
       const created = await tx.partShipment.create({
@@ -148,58 +145,19 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
         },
       });
 
-      // Retail sale is point-of-sale consumption: stock leaves on-hand now,
-      // through the WMS ledger (not a direct Part write). Idempotency key is
-      // per (order, part) so a retry never double-consumes.
-      const warehouseId = await defaultWarehouseId(tx);
-      // Чей остаток — решаем один раз и держим до конца транзакции.
-      await lockStockOwner(tx);
-
-      // Authoritative availability check INSIDE the tx with a row lock. The
-      // pre-check above runs outside any transaction, so two concurrent
-      // checkouts could both pass it and oversell on-hand into negative
-      // (audit finding H1 — no DB floor on StockItem.quantity). FOR UPDATE
-      // serializes concurrent checkouts on the same part: the second waits for
-      // the first to commit, then re-reads the decremented value and aborts.
-      for (const item of orderItems) {
-        const locked = (await tx.$queryRaw`
-          SELECT quantity, reserved FROM "StockItem"
-          WHERE "partId" = ${item.partId} AND "warehouseId" = ${warehouseId}
-          FOR UPDATE
-        `) as Array<{ quantity: number; reserved: number }>;
-        const available = locked[0] ? locked[0].quantity - locked[0].reserved : 0;
-        if (available < item.quantity) throw new Error("INSUFFICIENT_STOCK");
-      }
-
-      // Товары, остатком которых владеет Bazon, не списываем, а бронируем:
-      // продажу менеджер оформляет в Bazon руками
-      // (lib/fulfillment/external-stock.ts).
-      const external = await externallyManagedPartIds(tx, orderItems.map((i) => i.partId));
-
-      for (const item of orderItems) {
-        if (external.has(item.partId)) {
-          await holdForOrder(tx, {
-            orderId: created.id,
-            partId: item.partId,
-            qty: item.quantity,
-            warehouseId,
-            actorId: actorId(session),
-          });
-          continue;
-        }
-        // consumeStock = CONSUMPTION + bin deduction (unplaced-first → oldest
-        // bins) so a point-of-sale sale keeps Σbins consistent with on-hand.
-        await consumeStock(tx, {
-          item: { itemId: item.partId, warehouseId },
+      // Проверка наличия и бронь — под замком товара: две одновременные покупки
+      // последней штуки идут по очереди, и вторая видит бронь первой.
+      // Остаток здесь не меняем: деталь уйдёт, когда заказ отправят.
+      // Порядок по id — чтобы два заказа с общими товарами не заблокировали
+      // друг друга.
+      for (const item of [...orderItems].sort((a, b) => a.partId.localeCompare(b.partId))) {
+        if ((await lockAvailable(tx, item.partId)) < item.quantity) throw new Error("INSUFFICIENT_STOCK");
+        await holdForOrder(tx, {
+          orderId: created.id,
+          partId: item.partId,
           qty: item.quantity,
-          source: { type: "PartShipment", id: `${created.id}:${item.partId}` },
-          actorId: actorId(session),
-          tenantKey: TENANT_KEY,
+          actorId: session?.id,
         });
-        // Б/у экземпляр физически один: после списания он продан, а не «под
-        // заказ». Снимаем с витрины в ТОЙ ЖЕ транзакции — иначе между
-        // списанием и снятием второй покупатель видит уже проданную деталь.
-        await syncSoldOutUsedPart(tx as unknown as SoldOutClient, item.partId);
       }
 
       const customer = (await tx.user.findUnique({
@@ -293,7 +251,7 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
     };
   } catch (err) {
     if (err instanceof Error && err.message === "INSUFFICIENT_STOCK") {
-      return { success: false, error: "Недостаточно товара на складе — обновите корзину." };
+      return { success: false, error: "Товара не осталось в нужном количестве — обновите корзину." };
     }
     console.error("Part order error:", err);
     return { success: false, error: "Произошла ошибка. Попробуйте позже." };

@@ -34,16 +34,14 @@ vi.mock("@/lib/db", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ requireRole: async () => ({ id: "mgr" }) }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
-vi.mock("@/lib/wms/public", () => ({ availableStock: (s: { quantity: number; reserved: number }) => s.quantity - s.reserved }));
 vi.mock("@/lib/crm/public", () => ({
   recomputeEstimateTotals: async () => {},
   signedLineTotal: (_t: string, qty: number, unitPrice: number) => ({ unitPrice, total: qty * unitPrice }),
 }));
-vi.mock("@/lib/fulfillment/reservations", () => ({
-  reserveForLine: async () => {},
-  releaseForLine: async () => {},
+vi.mock("@/lib/stock/holds", () => ({
+  holdForLine: async () => {},
+  releaseLineHold: async () => {},
 }));
-vi.mock("@/lib/wms-host", () => ({ actorId: () => "mgr" }));
 
 const NEW_PART = {
   id: "p-new",
@@ -53,7 +51,8 @@ const NEW_PART = {
   price: 4500000,
   condition: "NEW" as const,
   conditionNote: null,
-  stockItems: [{ quantity: 2, reserved: 0 }],
+  onHand: 2,
+  holds: [],
 };
 const USED_PART = {
   ...NEW_PART,
@@ -61,7 +60,8 @@ const USED_PART = {
   sku: "A4634210098-U1",
   condition: "USED" as const,
   conditionNote: "следы эксплуатации, без задиров",
-  stockItems: [{ quantity: 1, reserved: 0 }],
+  onHand: 1,
+  holds: [],
 };
 
 describe("пикер сметы: б/у отличается от нового", () => {

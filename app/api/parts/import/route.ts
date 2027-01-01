@@ -5,7 +5,7 @@ import { tenantDb } from "@/lib/tenant/scoped-db";
 import { duplicateNewPartWhere, newPartSku } from "@/lib/part-sku";
 import { SERVICE_ARTICLE_RE, extractModelCodes, isLatinOem, normalizeOem, oemKey } from "@/lib/part-reference";
 import { slugify } from "@/lib/slug";
-import { TENANT_KEY, defaultWarehouseId } from "@/lib/wms-host";
+import { isExternallyManaged, lockStockOwner, setOnHand } from "@/lib/stock/holds";
 import { resolveGenerationIds } from "@/lib/part-reference-lookup";
 
 interface TrimIdLookup {
@@ -192,42 +192,33 @@ export async function POST(request: Request): Promise<NextResponse> {
 
       if (existing) {
         await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
+          // Цену и остаток товара Bazon ведёт Bazon — прайс их не меняет.
+          await lockStockOwner(tx);
+          const inBazon = await isExternallyManaged(tx, existing.id);
           await tx.part.update({
             where: { id: existing.id },
-            data: { name, description: description || null, price, isOEM, categoryId },
+            data: { name, description: description || null, isOEM, categoryId, ...(inBazon ? {} : { price }) },
           });
-          // CSV import is an authoritative stock load — set the StockItem on-hand directly.
-          await tx.stockItem.upsert({
-            where: { partId_warehouseId: { partId: existing.id, warehouseId: await defaultWarehouseId(tx) } },
-            update: { quantity },
-            create: { partId: existing.id, quantity, tenantKey: TENANT_KEY, warehouseId: await defaultWarehouseId(tx) },
-          });
+          if (!inBazon) await setOnHand(tx, existing.id, quantity);
           // Только ручные связи: совместимость по донору пересчитывается сама.
           await replaceManualTrims(tx, existing.id, trimIds);
         });
         updated++;
       } else {
-        // Create the part and its StockItem atomically — otherwise a failure
-        // after part.create leaves a part with no stock row.
-        await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
-          const created_ = (await tx.part.create({
-            data: {
-              slug,
-              article,
-              sku,
-              name,
-              description: description || null,
-              price,
-              isOEM,
-              categoryId,
-              photos: [],
-              partTrims: { create: trimIds.map((trimId) => ({ trimId })) },
-            },
-            select: { id: true },
-          })) as { id: string };
-          await tx.stockItem.create({
-            data: { partId: created_.id, quantity, tenantKey: TENANT_KEY, warehouseId: await defaultWarehouseId(tx) },
-          });
+        await db.part.create({
+          data: {
+            slug,
+            article,
+            sku,
+            name,
+            description: description || null,
+            price,
+            isOEM,
+            onHand: quantity,
+            categoryId,
+            photos: [],
+            partTrims: { create: trimIds.map((trimId) => ({ trimId })) },
+          },
         });
         created++;
       }

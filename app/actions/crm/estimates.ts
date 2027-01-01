@@ -6,10 +6,9 @@ import { recordAudit } from "@/lib/audit";
 import { requireRole } from "@/lib/auth";
 import { nextEstimateNumber, dispatchFulfillment, recomputeEstimateTotals } from "@/lib/crm/public";
 import {
-  releasePartLinesForEstimate,
-  reservePartLinesForEstimate,
-} from "@/lib/fulfillment/reservations";
-import { actorId } from "@/lib/wms-host";
+  releaseEstimateParts,
+  holdEstimateParts,
+} from "@/lib/stock/holds";
 import { SITE_URL } from "@/lib/site-url";
 
 interface EstimateMutationResult {
@@ -255,7 +254,7 @@ export async function sendEstimate(estimateId: string): Promise<EstimateMutation
 export async function approveEstimate(estimateId: string): Promise<EstimateMutationResult> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
-  const session = await requireRole(["ADMIN", "MANAGER"]);
+  await requireRole(["ADMIN", "MANAGER"]);
 
   const est = (await db.estimate.findUnique({
     where: { id: estimateId },
@@ -313,7 +312,7 @@ export async function approveEstimate(estimateId: string): Promise<EstimateMutat
     });
 
     // One APPROVED estimate per deal: supersede any other currently-APPROVED
-    // estimate and release its held reservations. WMS pick/pack reads the single
+    // estimate and release its held reservations. Issuing parts reads the single
     // APPROVED estimate; two would feed it stale lines (audit finding C7).
     const others = (await tx.estimate.findMany({
       where: { dealId: est.deal.id, stage: "APPROVED", id: { not: estimateId } },
@@ -321,7 +320,7 @@ export async function approveEstimate(estimateId: string): Promise<EstimateMutat
     })) as Array<{ id: string }>;
     for (const o of others) {
       await tx.estimate.update({ where: { id: o.id }, data: { stage: "SUPERSEDED" } });
-      await releasePartLinesForEstimate(tx, o.id, actorId(session));
+      await releaseEstimateParts(tx, o.id);
     }
 
     // Re-read fulfillment existence INSIDE the serialized tx (the pre-tx read is
@@ -381,8 +380,8 @@ export async function unapproveEstimate(estimateId: string): Promise<EstimateMut
     // Reservation invariant: PART-line holds stay LIVE across the whole
     // DRAFT → SENT → APPROVED span and through this APPROVED → SENT rollback.
     // They are released exactly once, by ONE of: decline/supersede/expire
-    // (releasePartLinesForEstimate) or CONSUMPTION at RO/shipment close (which
-    // decrements reserved). So unapprove must NOT release here — the estimate
+    // (releaseEstimateParts) or issue at RO/shipment close
+    // (issueApprovedEstimateParts). So unapprove must NOT release here — the estimate
     // is going back to SENT, an active state that still holds its stock.
     // Roll deal back IN_PROGRESS → NEW. We don't touch WON/LOST: if the
     // deal already closed, manager should reopen via the deal stage UI
@@ -437,14 +436,12 @@ export async function deleteEstimate(estimateId: string): Promise<DeleteEstimate
     return { error: "Согласованную смету нельзя удалить. Сначала откатите согласование." };
   }
 
-  // Release the stock holds BEFORE the rows go. A PART line's reservation lives
-  // in StockMovement keyed by the STRING `<lineId>:reserve`, not by a foreign
-  // key, so the `Estimate → EstimateLine` cascade cannot clean it up: deleting
-  // here without releasing left `StockItem.reserved` permanently inflated, with
-  // no row left to explain where the missing availability went.
+  // Release the stock holds BEFORE the rows go. A hold refers to its line by
+  // plain id, not by a foreign key, so the `Estimate → EstimateLine` cascade
+  // cannot clean it up: the part would stay promised to nobody forever.
   // `deleteEstimateLine` already does this; this path did not.
   await db.$transaction(async (tx) => {
-    await releasePartLinesForEstimate(tx, estimateId, actorId(session));
+    await releaseEstimateParts(tx, estimateId);
     await tx.estimate.delete({ where: { id: estimateId } });
     await recordAudit(
       {
@@ -469,7 +466,7 @@ export async function declineEstimate(
 ): Promise<EstimateMutationResult> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
-  const session = await requireRole(["ADMIN", "MANAGER"]);
+  await requireRole(["ADMIN", "MANAGER"]);
 
   const trimmedReason = reason.trim();
   if (!trimmedReason) return { error: "Укажите причину отказа" };
@@ -490,7 +487,7 @@ export async function declineEstimate(
       data: { stage: "DECLINED", declinedAt: now, declineReason: trimmedReason },
     });
     // DRAFT/SENT held reservations — release them now that the estimate is dead.
-    await releasePartLinesForEstimate(tx, estimateId, actorId(session));
+    await releaseEstimateParts(tx, estimateId);
   });
 
   revalidatePath(`/admin/crm/deals/${est.dealId}`);
@@ -647,9 +644,9 @@ export async function reviseEstimate(estimateId: string): Promise<EstimateMutati
     // Transfer holds: release the parent's (only if it still held them — SENT/
     // EXPIRED; DECLINED already released) and reserve the new DRAFT child's.
     if (parent.stage === "SENT" || parent.stage === "EXPIRED") {
-      await releasePartLinesForEstimate(tx, parent.id, actorId(session));
+      await releaseEstimateParts(tx, parent.id);
     }
-    await reservePartLinesForEstimate(tx, created.id, actorId(session));
+    await holdEstimateParts(tx, created.id, session.id);
     await recordAudit(
       {
         actor: session,

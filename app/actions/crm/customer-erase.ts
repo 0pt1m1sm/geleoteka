@@ -6,8 +6,7 @@ import { requireRole } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { recordAudit } from "@/lib/audit";
 import { isSolelyTheirs } from "@/lib/email/erasure";
-import { releasePartLinesForEstimate } from "@/lib/fulfillment/reservations";
-import { actorId } from "@/lib/wms-host";
+import { releaseDeals } from "@/lib/stock/holds";
 
 /**
  * Erasing a customer together with their entire history.
@@ -337,16 +336,14 @@ export async function eraseCustomer(
 
       // ── What they held as a CLIENT ─────────────────────────────────────
       if (deleteRelated) {
-        // Everything goes. Release the stock holds first — they are keyed by a
-        // string, not a foreign key, so no cascade can free them and the
-        // reserved quantity would stay inflated forever.
-        const estimates = (await tx.estimate.findMany({
-          where: { deal: { customerUserId: userId } },
+        // Everything goes. Release the stock holds first — they refer to
+        // lines by plain id, not a foreign key, so no cascade can free them and
+        // the parts would stay promised forever.
+        const deals = (await tx.deal.findMany({
+          where: { customerUserId: userId },
           select: { id: true },
         })) as Array<{ id: string }>;
-        for (const est of estimates) {
-          await releasePartLinesForEstimate(tx, est.id, actorId(session));
-        }
+        await releaseDeals(tx, deals.map((d) => d.id));
         // Deleting the deals cascades their estimates, repair orders, job lines,
         // slots, work photos, shipments and bookings.
         await tx.deal.deleteMany({ where: { customerUserId: userId } });

@@ -18,7 +18,7 @@ enum UserPermissionRole {
   MASTER // Technician portal only (/master) — assigned RepairOrders queue
   MANAGER // Admin panel, day-to-day operations
   ADMIN // Full admin access including settings
-  WAREHOUSE_WORKER // Warehouse operations only (scan, putaway, move, adjust) — no other admin sections
+  WAREHOUSE_WORKER // складских экранов больше нет; по умолчанию без доступа, права — на странице ролей
 }
 
 enum VehicleOwnershipType {
@@ -1390,6 +1390,10 @@ model Part {
   photos         String[]
   categoryId     String?
   isActive       Boolean  @default(true)
+  /// Сколько штук есть. У товаров Bazon — свободный остаток Bazon, его ведёт
+  /// синхронизация; у остальных — правка карточки, импорт, приёмка заказа
+  /// поставщику. Доступно к продаже = onHand − незакрытые PartHold.
+  onHand         Int      @default(0)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -1400,7 +1404,8 @@ model Part {
   partLines          PartLine[]
   partTrims          PartTrim[]
   estimateLines      EstimateLine[]
-  stockItems         StockItem[] // one per warehouse (Phase 6; was 1:1 stockItem)
+  holds              PartHold[]
+  stockItems         StockItem[] // архив складского модуля, см. ниже
 
   @@index([slug])
   @@index([article])
@@ -1492,12 +1497,56 @@ model PartReferenceFitment {
 }
 
 // ============================================
-// WMS — Warehouse stock (extractable core; see docs/design/2026-05-22-wms-module-seam.md)
-// StockItem owns physical stock (on-hand/reserved) keyed 1:1 to a Part.
-// StockMovement is the append-only audit ledger. tenantKey is the single-tenant
-// discriminator now (default "geleoteka"); all future tenant scoping funnels
-// through these two tables + lib/wms/internal/repository.ts.
+// БРОНИ ДЕТАЛЕЙ
 // ============================================
+
+enum PartHoldSource {
+  ORDER // заказ с сайта, sourceId = id заказа
+  ESTIMATE_LINE // строка сметы, sourceId = id строки
+}
+
+enum PartHoldStatus {
+  HELD // обещана, ещё на месте
+  AWAITING_WRITE_OFF // отдана, в Bazon ещё не списана — держим, чтобы не продать дважды
+  CLOSED // отдана и учтена
+  RELEASED // обещание снято, деталь осталась
+}
+
+/// Обещанная деталь: одна строка на (заказ, товар) либо на строку сметы.
+/// Переходы — только через lib/stock/holds.ts.
+model PartHold {
+  tenantId     String
+  id           String         @id @default(cuid())
+  partId       String
+  qty          Int
+  status       PartHoldStatus @default(HELD)
+  sourceType   PartHoldSource
+  sourceId     String
+  /// Каким документом отдана: RepairOrder | PartShipment.
+  documentType String?
+  documentId   String?
+  actorUserId  String?
+  issuedAt     DateTime?
+  closedAt     DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  part Part @relation(fields: [partId], references: [id], onDelete: Restrict)
+
+  @@unique([sourceType, sourceId, partId])
+  @@index([partId, status])
+  @@index([status])
+  @@index([documentType, documentId])
+  @@index([tenantId])
+}
+
+// ============================================
+// АРХИВ СКЛАДСКОГО МОДУЛЯ — НЕ ИСПОЛЬЗУЕТСЯ
+// ============================================
+// Складской модуль ушёл в отдельный продукт (WMS). Таблицы ниже — от Warehouse
+// до StockCountLine — код не читает и не пишет: остаток живёт в Part.onHand,
+// брони — в PartHold. Модели оставлены, чтобы `prisma migrate dev` не удалил
+// данные мимоходом; удаление — отдельной миграцией по решению владельца.
 
 enum StockMovementReason {
   RECEIPT // inbound on-hand (supplier receipt)
@@ -1559,9 +1608,7 @@ model StockItem {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  // Restrict: строка проданного заказа хранит цену и состав отгрузки —
-  // удаление позиции каталога не должно стирать факт продажи.
-  part         Part               @relation(fields: [partId], references: [id], onDelete: Restrict)
+  part         Part               @relation(fields: [partId], references: [id], onDelete: Cascade)
   warehouse    Warehouse          @relation(fields: [warehouseId], references: [id])
   movements    StockMovement[]
   bins         StockBin[]
@@ -1866,7 +1913,7 @@ model PartOrderItem {
   unitPrice Int
 
   order PartShipment @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  // Restrict: за StockItem стоит append-only журнал движений (аудит).
+  // Restrict: удаление позиции каталога не должно стирать факт продажи.
   part  Part         @relation(fields: [partId], references: [id], onDelete: Restrict)
 
   // One line per (order, part). Duplicate part rows on one order collapse to a
@@ -3051,7 +3098,7 @@ model IntegrationConnection {
 }
 
 /// Связь «наша запись ↔ запись внешней системы». Кто владеет остатком и ценой
-/// товара, решает РЕЖИМ подключения (lib/fulfillment/external-stock.ts): после
+/// товара, решает РЕЖИМ подключения (lib/stock/holds.ts): после
 /// отключения связи остаются, а складом распоряжаемся мы.
 model ExternalLink {
   tenantId     String

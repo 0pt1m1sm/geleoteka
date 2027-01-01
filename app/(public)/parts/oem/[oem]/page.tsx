@@ -5,6 +5,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, permanentRedirect } from "next/navigation";
 import { tenantDb } from "@/lib/tenant/scoped-db";
+import { STOCK_SELECT } from "@/lib/stock/available";
 import { pageSeo } from "@/lib/seo";
 import { resolveOemSegment } from "@/lib/parts/oem-route";
 import { VariantList, availableQty, type VariantForList } from "@/components/parts/VariantList";
@@ -95,9 +96,9 @@ const getReferenceByOem = cache(async (oem: string) => {
           photos: true,
           attributes: true,
           videoUrl: true,
-          // reserved НУЖЕН: у штучной б/у позиции резерв под открытой сметой
+          // Брони НУЖНЫ: у штучной б/у позиции бронь под открытой сметой
           // означает, что купить её нельзя (решение Р8).
-          stockItems: { select: { quantity: true, reserved: true } },
+          ...STOCK_SELECT,
         },
         orderBy: [{ condition: "asc" }, { createdAt: "asc" }],
       },

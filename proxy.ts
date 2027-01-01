@@ -33,10 +33,8 @@ export async function proxy(request: NextRequest) {
   }
 
   // Admin routes are gated by the section permission the path demands, which an
-  // admin edits on /admin/roles. This replaces a hardcoded "MANAGER/ADMIN see
-  // everything, WAREHOUSE_WORKER sees the warehouse" — the same outcome now
-  // comes from that role's default permissions, so nothing changed on the day
-  // this shipped, but it can be changed without a deploy.
+  // admin edits on /admin/roles. The defaults come from the role
+  // (lib/permissions.ts) and can be changed without a deploy.
   //
   // An unmapped /admin path resolves to `dashboard.view`, so a route nobody
   // mapped stays closed to whoever could not open the panel before rather than

@@ -30,7 +30,7 @@ const ROLE_NOTE: Readonly<Record<string, string>> = {
     "Работа с клиентами и заказами. По умолчанию — всё, кроме настроек, контента сайта и этой страницы.",
   MASTER:
     "По умолчанию не открывает админ-панель вообще — до сих пор мастеров в неё не пускали. Выдать доступ можно здесь.",
-  WAREHOUSE_WORKER: "По умолчанию только склад.",
+  WAREHOUSE_WORKER: "Складских экранов больше нет — по умолчанию без доступа.",
 };
 
 export default async function RolesPage(): Promise<React.ReactElement> {

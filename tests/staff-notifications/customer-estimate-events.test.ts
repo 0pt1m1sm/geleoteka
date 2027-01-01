@@ -15,8 +15,8 @@ const h = vi.hoisted(() => ({
 vi.mock("next/cache", () => ({ revalidatePath: h.revalidate }));
 vi.mock("@/lib/auth", () => ({ getSession: vi.fn(async () => null) }));
 vi.mock("@/lib/tokens", () => ({ tokensMatch: vi.fn(() => true) }));
-vi.mock("@/lib/fulfillment/reservations", () => ({
-  releasePartLinesForEstimate: h.release,
+vi.mock("@/lib/stock/holds", () => ({
+  releaseEstimateParts: h.release,
 }));
 vi.mock("@/lib/crm/public", () => ({
   dispatchFulfillment: vi.fn(async () => undefined),

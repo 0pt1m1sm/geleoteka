@@ -11,11 +11,9 @@
  */
 import "dotenv/config";
 import { db } from "../lib/db";
-import { reservePartLinesForEstimate, releasePartLinesForEstimate } from "../lib/fulfillment/reservations";
+import { holdEstimateParts, lockAvailable, releaseEstimateParts } from "../lib/stock/holds";
 
 type Tx = Parameters<Parameters<typeof db.$transaction>[0]>[0];
-
-const WH = "wh_main_geleoteka";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) {
@@ -75,7 +73,7 @@ async function main(): Promise<void> {
   // C2 — customer decline releases reservations: reserve then release a PART line's hold.
   await rolledBack(async (tx) => {
     const part = (await tx.part.create({
-      data: { slug: `crm-verify-${ts}`, article: `CRMV-${ts}`, sku: `CRMV-${ts}`, name: "CRM Verify Part", price: 1000 },
+      data: { slug: `crm-verify-${ts}`, article: `CRMV-${ts}`, sku: `CRMV-${ts}`, name: "CRM Verify Part", price: 1000, onHand: 4 },
       select: { id: true },
     })) as { id: string };
     const deal = (await tx.deal.create({
@@ -90,19 +88,13 @@ async function main(): Promise<void> {
       data: { estimateId: est.id, type: "PART", description: "p", qty: 4, unitPrice: 1000, total: 4000, partId: part.id },
     });
 
-    await reservePartLinesForEstimate(tx, est.id);
-    const afterReserve = (await tx.stockItem.findUnique({
-      where: { partId_warehouseId: { partId: part.id, warehouseId: WH } },
-      select: { reserved: true },
-    })) as { reserved: number } | null;
-    assert(afterReserve?.reserved === 4, `reserve should hold 4 (got ${afterReserve?.reserved})`);
+    await holdEstimateParts(tx, est.id);
+    const held = await lockAvailable(tx, part.id);
+    assert(held === 0, `hold should leave 0 available (got ${held})`);
 
-    await releasePartLinesForEstimate(tx, est.id);
-    const afterRelease = (await tx.stockItem.findUnique({
-      where: { partId_warehouseId: { partId: part.id, warehouseId: WH } },
-      select: { reserved: true },
-    })) as { reserved: number } | null;
-    assert(afterRelease?.reserved === 0, `decline must release the hold back to 0 (got ${afterRelease?.reserved})`);
+    await releaseEstimateParts(tx, est.id);
+    const freed = await lockAvailable(tx, part.id);
+    assert(freed === 4, `decline must return the hold (got ${freed})`);
   });
   console.log("  ✓ C2: decline releases PART-line reservations (4 → 0)");
 

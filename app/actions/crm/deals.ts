@@ -6,8 +6,7 @@ import { tenantDb } from "@/lib/tenant/scoped-db";
 import { recordAudit } from "@/lib/audit";
 import { requireRole } from "@/lib/auth";
 import { createDeal as createDealPublic } from "@/lib/crm/public/create-deal";
-import { releasePartLinesForEstimate } from "@/lib/fulfillment/reservations";
-import { actorId } from "@/lib/wms-host";
+import { releaseDeals } from "@/lib/stock/holds";
 
 interface DealMutationResult {
   error: string | null;
@@ -258,11 +257,7 @@ export async function deleteDeal(
   })) as Array<{ id: string }>;
 
   await db.$transaction(async (tx) => {
-    // Reservations are held per estimate line under a string source id; the
-    // cascade below cannot release them, so do it explicitly first.
-    for (const est of estimates) {
-      await releasePartLinesForEstimate(tx, est.id, actorId(session));
-    }
+    await releaseDeals(tx, [dealId]);
     await tx.deal.delete({ where: { id: dealId } });
     await recordAudit(
       {

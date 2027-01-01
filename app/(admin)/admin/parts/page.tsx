@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 import Link from "next/link";
 import { Plus } from "lucide-react";
 import { requireRole } from "@/lib/auth";
+import { availableStock, STOCK_SELECT, type StockFields } from "@/lib/stock/available";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { formatPrice } from "@/lib/utils";
 import { Button, Card, PageHeader } from "@/components/ui";
@@ -26,12 +27,12 @@ export default async function AdminPartsPage({ searchParams }: Props) {
     where: condFilter ? { condition: condFilter } : undefined,
     include: {
       category: { select: { name: true } },
-      stockItems: { select: { quantity: true } },
+      holds: STOCK_SELECT.holds,
     },
     orderBy: { createdAt: "desc" },
   });
-  const onHandOf = (p: Record<string, unknown>): number =>
-    (p.stockItems as Array<{ quantity: number }>)[0]?.quantity ?? 0;
+  const availableOf = (p: Record<string, unknown>): number => availableStock(p as unknown as StockFields);
+  const onHandOf = (p: Record<string, unknown>): number => p.onHand as number;
 
   return (
     <div>
@@ -88,6 +89,7 @@ export default async function AdminPartsPage({ searchParams }: Props) {
                   </p>
                   <p className={`text-xs ${onHandOf(part) > 0 ? "text-[var(--color-success)]" : "text-[var(--color-error)]"}`}>
                     {onHandOf(part) > 0 ? `${onHandOf(part)} шт.` : "Нет в наличии"}
+                    {onHandOf(part) > availableOf(part) ? ` · свободно ${availableOf(part)}` : ""}
                   </p>
                 </div>
               </Link>

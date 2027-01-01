@@ -474,12 +474,7 @@ async function main(): Promise<void> {
     });
     const p = part as { id: string };
 
-    // Stock lives on StockItem (WMS). Seed the opening balance directly.
-    await prisma.stockItem.upsert({
-      where: { partId_warehouseId: { partId: p.id, warehouseId: "wh_main_geleoteka" } },
-      update: { quantity: sp.quantity },
-      create: { partId: p.id, quantity: sp.quantity, tenantKey: "geleoteka", warehouseId: "wh_main_geleoteka" },
-    });
+    await prisma.part.update({ where: { id: p.id }, data: { onHand: sp.quantity } });
 
     // Sync PartTrim rows: clear and recreate to match the seed definition exactly.
     await prisma.partTrim.deleteMany({ where: { partId: p.id } });
