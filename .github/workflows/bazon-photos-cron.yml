@@ -1,0 +1,42 @@
+name: bazon-photos-cron
+
+# Копия фото товаров из Bazon в наше хранилище: раз в сутки дописываются новые.
+# Копирует само приложение (app/api/internal/bazon-photos), отсюда только сигнал.
+#
+# Секрет: MAIL_SYNC_CRON_SECRET — тот же, что у backup-cron.
+
+on:
+  schedule:
+    - cron: "27 1 * * *" # 04:27 МСК, после копии базы
+  workflow_dispatch: {}
+
+concurrency:
+  group: bazon-photos-cron
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  photos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Copy new photos
+        env:
+          SECRET: ${{ secrets.MAIL_SYNC_CRON_SECRET }}
+          URL: https://geleoteka.ru/api/internal/bazon-photos
+        run: |
+          # Первый проход большой и идёт в несколько вызовов; дальше хватает одного.
+          for i in $(seq 1 8); do
+            code=$(curl -sS -o /tmp/resp.json -w '%{http_code}' -X POST "$URL" \
+              -H "Authorization: Bearer $SECRET" --max-time 290 || true)
+            echo "attempt $i → HTTP ${code:-000}"
+            head -c 500 /tmp/resp.json 2>/dev/null || true; echo
+            if [ "$code" = "200" ]; then
+              grep -q '"left":0[,}]' /tmp/resp.json && exit 0
+            else
+              sleep 30
+            fi
+          done
+          echo "Фото скопированы НЕ полностью" >&2
+          exit 1
