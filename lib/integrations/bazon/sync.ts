@@ -31,6 +31,7 @@ import { nextUsedSku, duplicateNewPartWhere } from "@/lib/part-sku";
 import { oemKey } from "@/lib/part-reference";
 import { BazonError, type BazonTransport, type BazonTokens } from "./client";
 import { BazonSession } from "./session";
+import { capabilitiesDue, refreshCapabilities } from "./capabilities";
 import { parseCharDictionary } from "./fields";
 import { applyBazonStock } from "@/lib/stock/holds";
 import { applyDonorFitments, type FitmentStats } from "@/lib/parts/donor-fitment-sync";
@@ -609,6 +610,16 @@ export async function runBazonSync(ctx: SyncContext, connectionId: string): Prom
     });
     await db.integrationRun.deleteMany({ where: { connectionId, startedAt: { lt: new Date(finishedAt.getTime() - RUN_RETENTION_MS) } } });
     console.info("bazon.sync.ok", { mode: conn.mode, pages: stats.pages, parts: stats.parts, changed: stats.created + stats.adopted + stats.updated, issues: stats.issues });
+    // Раз в сутки, пока сессия под нашим lease: второй параллельной у Bazon не бывает.
+    if (capabilitiesDue(conn.capabilities, finishedAt)) {
+      await db.integrationConnection.updateMany({
+        where: { id: connectionId, leaseOwner: ctx.leaseOwner },
+        data: { leaseUntil: new Date(finishedAt.getTime() + LEASE_MS) },
+      });
+      await refreshCapabilities((path, params) => session.get(path, params), conn.capabilities, finishedAt, (capabilities) =>
+        db.integrationConnection.update({ where: { id: connectionId }, data: { capabilities } }),
+      );
+    }
     return { status: "ok", runId, stats };
   } catch (err) {
     if (err instanceof SyncStopped) {
