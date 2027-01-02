@@ -8,7 +8,6 @@ import { recordAudit } from "@/lib/audit";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { requireRole } from "@/lib/auth";
 import { isValidRussianPhone, normalizePhone } from "@/lib/utils";
-import { sendSms } from "@/lib/sms";
 import { isAllowedRole, type AllowedRole } from "@/lib/roles";
 import { resetEmailVerificationOnChange } from "@/lib/email-verification/core";
 
@@ -49,7 +48,8 @@ type Fail = { ok: false; error: string };
  * ADMIN only: creating a user is granting access, and the role is chosen right
  * here. The password is generated, never typed — an operator inventing one
  * would reuse it, and nobody needs to know a password they are about to hand
- * over anyway. It is shown once and sent by SMS.
+ * over anyway. It is shown once and sent nowhere: the admin
+ * passes it on, or the person sets their own by email.
  *
  * `isTempPassword` stays FALSE. Despite the name it does not mean "temporary":
  * per the schema it marks a hash produced by the guest booking flow that the
@@ -112,16 +112,6 @@ export async function createUser(
     targetLabel: name,
     metadata: { role: permissionRole, isCustomer, isMaster },
   });
-
-  if (permissionRole !== "NONE") {
-    // Best effort: a failed SMS must not undo an account that already exists —
-    // the password is on screen either way.
-    try {
-      await sendSms(phone, `Доступ в Гелеотеку: ${email} / ${tempPassword}`);
-    } catch {
-      // проглатываем: пароль показан администратору
-    }
-  }
 
   revalidatePath("/admin/users");
   revalidatePath("/admin/customers");

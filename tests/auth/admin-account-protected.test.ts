@@ -6,11 +6,13 @@ vi.mock("@/lib/audit", () => ({ recordAudit: vi.fn() }));
 
 const findUnique = vi.fn();
 const update = vi.fn();
+const create = vi.fn();
 vi.mock("@/lib/db", () => ({
   db: {
     user: {
       findUnique: (...a: unknown[]) => findUnique(...a),
       update: (...a: unknown[]) => update(...a),
+      create: (...a: unknown[]) => create(...a),
     },
   },
 }));
@@ -19,7 +21,7 @@ vi.mock("@/lib/auth", () => ({ requireRole: () => requireRole() }));
 const sendSms = vi.fn();
 vi.mock("@/lib/sms", () => ({ sendSms: (...a: unknown[]) => sendSms(...a) }));
 
-import { resetUserPassword, updateUserContacts } from "@/app/actions/user-management";
+import { createUser, resetUserPassword, updateUserContacts } from "@/app/actions/user-management";
 
 const CONTACTS = { name: "Имя", email: "mine@mail.ru", phone: "+79990000000" };
 
@@ -56,4 +58,13 @@ it("сброс клиенту: пароль показан сотруднику,
   expect(update.mock.calls[0]?.[0]).toMatchObject({
     data: { isTempPassword: false, sessionsRevokedAt: expect.any(Date) },
   });
+});
+
+it("новый аккаунт: пароль показан администратору, СМС не уходит", async () => {
+  create.mockResolvedValue({ id: "new" });
+  const fd = new FormData();
+  for (const [k, v] of Object.entries({ ...CONTACTS, permissionRole: "CLIENT" })) fd.set(k, v);
+  const res = await createUser(null, fd);
+  expect(res).toMatchObject({ ok: true, userId: "new", tempPassword: expect.any(String) });
+  expect(sendSms).not.toHaveBeenCalled();
 });
