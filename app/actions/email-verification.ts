@@ -10,11 +10,10 @@ export interface ResendEmailVerificationState {
 }
 
 export async function resendEmailVerificationAction(
-  previous: ResendEmailVerificationState | null,
+  _prev: ResendEmailVerificationState | null,
 ): Promise<ResendEmailVerificationState> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
-  void previous;
   const session = await requireAuth();
   const user = (await db.user.findUnique({
     where: { id: session.id },

@@ -26,6 +26,7 @@ export function CustomerSearchCombobox({
 }: Props): React.ReactElement {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<CustomerOption[]>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const trimmed = q.trim();
   const hasQuery = trimmed.length >= 2;
@@ -36,13 +37,20 @@ export function CustomerSearchCombobox({
     fetch(`/api/admin/customers/search?q=${encodeURIComponent(trimmed)}`, {
       signal: controller.signal,
     })
-      .then((r) => r.json())
-      .then((data) => {
-        if (!controller.signal.aborted) {
-          setResults(Array.isArray(data?.results) ? data.results : []);
-        }
+      .then(async (r) => {
+        if (!r.ok) throw new Error("Не удалось выполнить поиск");
+        return r.json();
       })
-      .catch(() => {});
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setSearchError(null);
+        setResults(Array.isArray(data?.results) ? data.results : []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setSearchError("Не удалось выполнить поиск. Попробуйте ещё раз.");
+        }
+      });
     return () => controller.abort();
   }, [hasQuery, trimmed]);
 
@@ -54,6 +62,11 @@ export function CustomerSearchCombobox({
         placeholder={placeholder}
         autoFocus
       />
+      {searchError ? (
+        <p className="text-xs text-[var(--color-error)]" role="alert">
+          {searchError}
+        </p>
+      ) : null}
       {hasQuery && results.length > 0 ? (
         <ul className="max-h-64 overflow-y-auto border border-[var(--border)] rounded">
           {results.map((r) => (
@@ -71,7 +84,7 @@ export function CustomerSearchCombobox({
             </li>
           ))}
         </ul>
-      ) : hasQuery ? (
+      ) : hasQuery && !searchError ? (
         <p className="text-xs text-[var(--foreground-muted)]">Никого не найдено</p>
       ) : null}
     </div>

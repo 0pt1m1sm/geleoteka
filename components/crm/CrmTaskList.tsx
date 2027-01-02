@@ -165,6 +165,7 @@ function TaskForm({
   const [pickedCustomer, setPickedCustomer] = useState<PickedCustomer | null>(null);
   const [pickedDealId, setPickedDealId] = useState<string>(dealId ?? "");
   const [dealOptions, setDealOptions] = useState<DealOption[]>([]);
+  const [dealLoadError, setDealLoadError] = useState<string | null>(null);
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([]);
   const [staffLoadError, setStaffLoadError] = useState<string | null>(null);
 
@@ -180,12 +181,20 @@ function TaskForm({
     fetch(`/api/admin/customers/${pickedCustomer.id}/deals`, {
       signal: controller.signal,
     })
-      .then((r) => r.json())
+      .then(async (r) => {
+        if (!r.ok) throw new Error("Не удалось загрузить сделки клиента");
+        return r.json();
+      })
       .then((data) => {
         if (controller.signal.aborted) return;
+        setDealLoadError(null);
         setDealOptions(Array.isArray(data?.deals) ? data.deals : []);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setDealLoadError("Не удалось загрузить сделки клиента");
+        }
+      });
     return () => controller.abort();
   }, [isContextBound, pickedCustomer]);
 
@@ -214,12 +223,14 @@ function TaskForm({
     setPickedCustomer(null);
     setDealOptions([]);
     setPickedDealId("");
+    setDealLoadError(null);
   }
 
   function selectCustomer(c: PickedCustomer): void {
     setPickedCustomer(c);
     setDealOptions([]);
     setPickedDealId("");
+    setDealLoadError(null);
   }
 
   // React 19 forbids triggering parent setState during render — moved
@@ -287,6 +298,11 @@ function TaskForm({
             ))}
           </select>
         </div>
+      ) : null}
+      {!isContextBound && pickedCustomer && dealLoadError ? (
+        <p className="text-xs text-[var(--color-error)]" role="alert">
+          {dealLoadError}
+        </p>
       ) : null}
 
       <Input

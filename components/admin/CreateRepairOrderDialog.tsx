@@ -66,18 +66,27 @@ export function CreateRepairOrderDialog(): React.ReactElement {
   const [customer, setCustomer] = useState<PickedCustomer | null>(null);
   const [deals, setDeals] = useState<DealOption[]>([]);
   const [vehicles, setVehicles] = useState<VehicleOption[]>([]);
+  const [linkedDataError, setLinkedDataError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!customer) return;
     const controller = new AbortController();
     fetch(`/api/admin/customers/${customer.id}/deals`, { signal: controller.signal })
-      .then((r) => r.json())
+      .then(async (r) => {
+        if (!r.ok) throw new Error("Не удалось загрузить сделки и автомобили клиента");
+        return r.json();
+      })
       .then((data) => {
         if (controller.signal.aborted) return;
+        setLinkedDataError(null);
         setDeals(Array.isArray(data?.deals) ? data.deals : []);
         setVehicles(Array.isArray(data?.vehicles) ? data.vehicles : []);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setLinkedDataError("Не удалось загрузить сделки и автомобили клиента");
+        }
+      });
     return () => controller.abort();
   }, [customer]);
 
@@ -85,6 +94,7 @@ export function CreateRepairOrderDialog(): React.ReactElement {
     setCustomer(null);
     setDeals([]);
     setVehicles([]);
+    setLinkedDataError(null);
   }
 
   function close(): void {
@@ -159,7 +169,8 @@ export function CreateRepairOrderDialog(): React.ReactElement {
                 name="dealId"
                 label="Сделка"
                 disabled={!customer}
-                helperText="Пусто — будет создана новая сделка."
+                helperText={linkedDataError ? undefined : "Пусто — будет создана новая сделка."}
+                error={linkedDataError ?? undefined}
               >
                 <option value="">— создать новую —</option>
                 {deals.map((d) => (
