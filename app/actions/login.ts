@@ -93,7 +93,7 @@ export async function loginInlineForCheckout(input: {
     return { ok: false, error: "Неверный email/телефон или пароль" };
   }
   if (user.isTempPassword) {
-    return { ok: false, error: "Пароль не задан. Восстановите его по SMS." };
+    return { ok: false, error: "Пароль не задан. Нажмите «Забыли пароль?» — пришлём код на email." };
   }
 
   const valid = await bcrypt.compare(input.password, user.passwordHash);
@@ -135,7 +135,7 @@ export async function loginAction(_prevState: { error: string | null } | null, f
   // Temp/guest passwords aren't real credentials — mirror the guard already
   // enforced in loginInlineForCheckout so the main form can't bypass it.
   if (user.isTempPassword) {
-    return { error: "Пароль не задан. Восстановите его по SMS." };
+    return { error: "Пароль не задан. Нажмите «Забыли пароль?» — пришлём код на email." };
   }
 
   const valid = await bcrypt.compare(password, user.passwordHash);

@@ -95,7 +95,7 @@ export function PhoneCollisionLoginPanel({ phone, onLoggedIn }: Props): React.Re
             href="/reset-password"
             className="text-xs text-[var(--foreground-muted)] underline hover:text-[var(--foreground)]"
           >
-            Не помню пароль — восстановить по SMS
+            Не помню пароль — восстановить по email
           </a>
         </div>
       </form>

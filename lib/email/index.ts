@@ -3,6 +3,7 @@ export {
   sendEstimateSentEmail,
   sendRegistrationWelcomeEmail,
   sendEmailVerificationEmail,
+  sendPasswordResetCodeEmail,
   sendPartOrderConfirmationEmail,
   sendRentalBookingConfirmationEmail,
   type EmailThreadOptions,

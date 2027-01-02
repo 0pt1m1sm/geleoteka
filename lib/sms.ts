@@ -21,7 +21,12 @@ export async function sendSms(
   const psw = await getSetting("SMSC_PASSWORD");
 
   if (!login || !psw) {
-    console.log(`[SMS MOCK] To: ${phone} | Message: ${message}`);
+    // В сообщениях бывают пароли и ссылки — на проде в журнал их не пишем.
+    console.log(
+      process.env.NODE_ENV === "production"
+        ? "[SMS MOCK] smsc.ru не настроен, сообщение не отправлено"
+        : `[SMS MOCK] To: ${phone} | Message: ${message}`,
+    );
     return { success: true };
   }
 

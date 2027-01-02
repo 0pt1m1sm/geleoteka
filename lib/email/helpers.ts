@@ -15,6 +15,7 @@ import {
   renderEmailVerification,
   type EmailVerificationInput,
 } from "./templates/email-verification";
+import { renderPasswordReset, type PasswordResetInput } from "./templates/password-reset";
 import {
   renderPartOrderConfirmation,
   type PartOrderConfirmationInput,
@@ -108,6 +109,14 @@ export async function sendEmailVerificationEmail(
   thread?: EmailThreadOptions,
 ): Promise<EmailHelperResult> {
   return dispatch("email-verification", to, () => renderEmailVerification(input), thread);
+}
+
+export async function sendPasswordResetCodeEmail(
+  to: string,
+  input: PasswordResetInput,
+  thread?: EmailThreadOptions,
+): Promise<EmailHelperResult> {
+  return dispatch("password-reset", to, () => renderPasswordReset(input), thread);
 }
 
 export async function sendPartOrderConfirmationEmail(

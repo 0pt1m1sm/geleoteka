@@ -48,7 +48,7 @@ export function UserAdminActions({
 
   async function handleReset(): Promise<void> {
     if (
-      !(await confirm({ message: `Сбросить пароль для «${userName}»? Будет сгенерирован новый временный пароль и отправлен по SMS.` }))
+      !(await confirm({ message: `Сбросить пароль для «${userName}»? Новый временный пароль появится на экране — его нужно будет передать человеку. Все его входы завершатся.` }))
     ) {
       return;
     }
@@ -124,7 +124,7 @@ export function UserAdminActions({
         <div className="rounded-lg border border-[var(--color-warning,#f59e0b)]/40 bg-[var(--color-warning-bg,rgba(245,158,11,0.08))] p-3">
           <p className="text-sm font-medium mb-1">Временный пароль создан</p>
           <p className="text-xs text-[var(--foreground-muted)] mb-2">
-            Сообщите пользователю — мы также отправили его по SMS:
+            Передайте его пользователю: сам он этот пароль не получит.
           </p>
           <code className="block bg-[var(--background)] px-3 py-2 rounded text-base font-mono select-all">
             {tempPassword}

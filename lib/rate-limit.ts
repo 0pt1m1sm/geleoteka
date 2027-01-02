@@ -94,3 +94,17 @@ export class SlidingWindow {
 export const PART_REQUEST_LIMIT = 5;
 export const PART_REQUEST_WINDOW_MS = 10 * 60 * 1000;
 export const partRequestThrottle = new SlidingWindow(PART_REQUEST_LIMIT, PART_REQUEST_WINDOW_MS);
+
+/**
+ * Письма с кодом восстановления пароля.
+ *
+ * По адресу — чтобы чужой ящик нельзя было завалить письмами и чтобы попытки
+ * подбора (пять на код) не умножались новыми кодами. По IP — чтобы одной
+ * машиной нельзя было перебирать адреса; запас больше, потому что за одним
+ * мобильным IP сидит много людей.
+ */
+export const RESET_EMAIL_LIMIT = 5;
+export const RESET_IP_LIMIT = 20;
+export const RESET_WINDOW_MS = 60 * 60 * 1000;
+export const resetEmailThrottle = new SlidingWindow(RESET_EMAIL_LIMIT, RESET_WINDOW_MS);
+export const resetIpThrottle = new SlidingWindow(RESET_IP_LIMIT, RESET_WINDOW_MS);

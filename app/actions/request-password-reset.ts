@@ -1,49 +1,49 @@
 "use server";
 
-import { db } from "@/lib/db";
-import {
-  issuePasswordResetCode,
-  type PasswordResetDb,
-} from "@/lib/password-reset/core";
-import { sendSms } from "@/lib/sms";
-import { isValidRussianPhone, normalizePhone } from "@/lib/utils";
+import { after } from "next/server";
 
-type ActionState =
-  | { error: string | null }
-  | { success: true }
-  | null;
+import { clientIp } from "@/lib/audit";
+import { sendPasswordResetCode } from "@/lib/password-reset/send";
+import { resetEmailThrottle, resetIpThrottle } from "@/lib/rate-limit";
 
-/** Request password reset — sends SMS code */
-export async function requestPasswordResetAction(_prevState: ActionState, formData: FormData): Promise<ActionState> {
-  const phone = normalizePhone(formData.get("phone") as string);
+export type RequestResetState = { error: string } | { sentTo: string } | null;
 
-  if (!phone) {
-    return { error: "Телефон обязателен" };
-  }
-  if (!isValidRussianPhone(phone)) {
-    return { error: "Телефон должен быть в формате +7XXXXXXXXXX или 8XXXXXXXXXX" };
-  }
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-  const user = await db.user.findUnique({ where: { phone } });
-
-  if (!user) {
-    return { success: true };
+/**
+ * Запросить код восстановления. Только по email: СМС отключены решением
+ * владельца.
+ *
+ * Ответ одинаков для любого адреса, а поиск учётки и отправка идут уже после
+ * него, — иначе по тексту или по задержке было бы видно, кто зарегистрирован.
+ */
+export async function requestPasswordResetAction(
+  _prevState: RequestResetState,
+  formData: FormData,
+): Promise<RequestResetState> {
+  const email = ((formData.get("email") as string | null) ?? "").trim().toLowerCase();
+  if (!email) return { error: "Укажите email" };
+  if (email.length > 254 || !EMAIL_RE.test(email)) {
+    return { error: "Проверьте email: похоже, в адресе ошибка" };
   }
 
-  const issued = await issuePasswordResetCode(
-    db as unknown as PasswordResetDb,
-    { userId: user.id },
-  );
-  if (issued.status === "rate_limited") {
-    return { error: "Код уже отправлен. Повторная отправка — через минуту." };
+  const ip = (await clientIp()) ?? "unknown";
+  if (resetEmailThrottle.isBlocked(email) || resetIpThrottle.isBlocked(ip)) {
+    return { error: "Слишком много запросов. Попробуйте через час или позвоните нам." };
   }
+  resetEmailThrottle.register(email);
+  resetIpThrottle.register(ip);
 
-  // Без ключей SMSC уходит в mock (код виден в серверном логе) — флоу
-  // остаётся проверяемым до активации интеграции.
-  await sendSms(
-    phone,
-    `Geleoteka: код восстановления пароля ${issued.code}. Действует 15 минут.`,
-  );
+  after(async () => {
+    try {
+      await sendPasswordResetCode(email);
+    } catch (err) {
+      console.error(
+        "[password-reset] не удалось отправить код:",
+        err instanceof Error ? err.name : "unknown",
+      );
+    }
+  });
 
-  return { success: true };
+  return { sentTo: email };
 }

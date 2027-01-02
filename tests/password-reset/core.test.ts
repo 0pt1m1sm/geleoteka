@@ -14,6 +14,7 @@ const NOW = new Date("2026-08-01T12:00:00.000Z");
 const CONFIRMED_AT = new Date(NOW.getTime() + 60_000);
 const ORIGINAL_PASSWORD_HASH = "old-password-hash";
 const NEW_PASSWORD_HASH = "new-password-hash";
+const EMAIL = "client@geleoteka.ru";
 
 interface ResetRow {
   id: string;
@@ -29,6 +30,7 @@ interface UserRow {
   id: string;
   passwordHash: string;
   isTempPassword: boolean;
+  sessionsRevokedAt?: Date;
 }
 
 interface ResetWhere {
@@ -142,11 +144,13 @@ class FakePasswordResetDb implements PasswordResetDb {
           const data = args.data as {
             passwordHash: string;
             isTempPassword: boolean;
+            sessionsRevokedAt: Date;
           };
           const user = this.users.get(where.id);
           if (!user) throw new Error("User not found");
           user.passwordHash = data.passwordHash;
           user.isTempPassword = data.isTempPassword;
+          user.sessionsRevokedAt = data.sessionsRevokedAt;
           this.passwordWrites += 1;
           return user;
         },
@@ -176,6 +180,7 @@ class FakePasswordResetDb implements PasswordResetDb {
 async function issue(fake: FakePasswordResetDb): Promise<string> {
   const result = await issuePasswordResetCode(fake, {
     userId: "user_1",
+    email: EMAIL,
     now: NOW,
   });
   expect(result.status).toBe("issued");
@@ -187,16 +192,20 @@ async function confirm(
   fake: FakePasswordResetDb,
   code: string,
   now = CONFIRMED_AT,
+  email = EMAIL,
 ) {
   return confirmPasswordResetCode(fake, {
     userId: "user_1",
+    email,
     code,
     hashPassword: async () => NEW_PASSWORD_HASH,
     now,
   });
 }
 
-describe("password reset codes", () => {
+// Настоящий bcrypt cost 12, до семи хешей на тест: под общей нагрузкой это
+// дольше стандартных пяти секунд.
+describe("password reset codes", { timeout: 30_000 }, () => {
   it("changes the password and consumes a valid code", async () => {
     const fake = new FakePasswordResetDb();
     const code = await issue(fake);
@@ -210,6 +219,7 @@ describe("password reset codes", () => {
       id: "user_1",
       passwordHash: NEW_PASSWORD_HASH,
       isTempPassword: false,
+      sessionsRevokedAt: CONFIRMED_AT,
     });
   });
 
@@ -233,7 +243,7 @@ describe("password reset codes", () => {
     expect(fake.users.get("user_1")?.passwordHash).toBe(ORIGINAL_PASSWORD_HASH);
   });
 
-  it("persists only a bcrypt verifier, never the SMS code", async () => {
+  it("persists only a bcrypt verifier, never the emailed code", async () => {
     const fake = new FakePasswordResetDb();
     const code = await issue(fake);
     const row = fake.resets[0];
@@ -241,11 +251,25 @@ describe("password reset codes", () => {
     expect(code).toMatch(/^\d{6}$/);
     expect(row?.codeVerifier).toMatch(/^\$2/);
     expect(row?.codeVerifier).toHaveLength(60);
+    // Сам по себе код к записи не подходит — только вместе с адресом.
     await expect(bcrypt.compare(code, row?.codeVerifier ?? "")).resolves.toBe(
-      true,
+      false,
     );
     expect(row).not.toHaveProperty("code");
     expect(Object.values(row ?? {})).not.toContain(code);
+  });
+
+  it("accepts the code only with the address it was sent to", async () => {
+    const fake = new FakePasswordResetDb();
+    const code = await issue(fake);
+
+    await expect(
+      confirm(fake, code, CONFIRMED_AT, "changed@geleoteka.ru"),
+    ).resolves.toEqual({ status: "invalid" });
+    expect(fake.passwordWrites).toBe(0);
+    await expect(
+      confirm(fake, code, CONFIRMED_AT, " Client@Geleoteka.ru "),
+    ).resolves.toMatchObject({ status: "confirmed" });
   });
 
   it("keeps the valid code unusable after five failed attempts", async () => {

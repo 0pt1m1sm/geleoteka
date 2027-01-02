@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 
 import bcrypt from "bcryptjs";
 
@@ -43,15 +43,19 @@ export type IssuePasswordResetResult =
 
 export interface IssuePasswordResetInput {
   userId: string;
+  /** Адрес, на который уйдёт код: подтвердить можно только с ним же. */
+  email: string;
   now?: Date;
 }
 
-/** Generate six SMS digits and persist only a cost-12 bcrypt verifier. */
+/** Generate six digits for the email and persist only a cost-12 bcrypt verifier. */
 export async function issuePasswordResetCode(
   client: PasswordResetDb,
   input: IssuePasswordResetInput,
 ): Promise<IssuePasswordResetResult> {
-  if (!input.userId.trim()) throw new Error("Invalid password reset request");
+  if (!input.userId.trim() || !input.email.trim()) {
+    throw new Error("Invalid password reset request");
+  }
 
   const now = input.now ?? new Date();
   const code = randomInt(100_000, 1_000_000).toString();
@@ -80,9 +84,9 @@ export async function issuePasswordResetCode(
           };
         }
 
-        const codeVerifier = await createPasswordResetCodeVerifier(code);
+        const codeVerifier = await createPasswordResetCodeVerifier(code, input.email);
 
-        // Only the newest SMS remains usable, so the attempt budget cannot be
+        // Only the newest email remains usable, so the attempt budget cannot be
         // multiplied by accumulating several live codes for one account.
         await tx.passwordReset.updateMany({
           where: { userId: input.userId, usedAt: null },
@@ -115,6 +119,7 @@ export type ConfirmPasswordResetResult =
 
 export interface ConfirmPasswordResetInput {
   userId: string;
+  email: string;
   code: string;
   hashPassword: () => Promise<string>;
   now?: Date;
@@ -132,7 +137,7 @@ export async function confirmPasswordResetCode(
   client: PasswordResetDb,
   input: ConfirmPasswordResetInput,
 ): Promise<ConfirmPasswordResetResult> {
-  if (!input.userId.trim() || !input.code) {
+  if (!input.userId.trim() || !input.email.trim() || !input.code) {
     throw new Error("Invalid password reset confirmation");
   }
 
@@ -157,7 +162,7 @@ export async function confirmPasswordResetCode(
 
     let reset: PasswordResetCandidate | undefined;
     for (const candidate of activeResets) {
-      if (await bcrypt.compare(input.code, candidate.codeVerifier)) {
+      if (await bcrypt.compare(boundCode(input.code, input.email), candidate.codeVerifier)) {
         reset = candidate;
         break;
       }
@@ -187,15 +192,30 @@ export async function confirmPasswordResetCode(
     const passwordHash = await input.hashPassword();
     await tx.user.update({
       where: { id: input.userId },
-      data: { passwordHash, isTempPassword: false },
+      // Пароль восстанавливают в том числе после взлома: все прежние входы
+      // должны отвалиться сразу, как и при смене пароля в профиле.
+      data: { passwordHash, isTempPassword: false, sessionsRevokedAt: now },
     });
 
     return { status: "confirmed" as const, usedAt: now };
   });
 }
 
-export function createPasswordResetCodeVerifier(code: string): Promise<string> {
-  return bcrypt.hash(code, 12);
+export function createPasswordResetCodeVerifier(
+  code: string,
+  email: string,
+): Promise<string> {
+  return bcrypt.hash(boundCode(code, email), 12);
+}
+
+/**
+ * Код действует только вместе с адресом, на который он ушёл. Иначе после смены
+ * email в аккаунте код из старого ящика открывал бы его ещё 15 минут.
+ * Адрес — дайджестом: bcrypt молча отбрасывает всё после 72 байт.
+ */
+function boundCode(code: string, email: string): string {
+  const digest = createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
+  return `${code}:${digest.slice(0, 32)}`;
 }
 
 async function recordFailedAttempt(
