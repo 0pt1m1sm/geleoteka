@@ -42,6 +42,9 @@ export function ResetPasswordForm(): React.ReactElement {
               Другой email
             </button>
           </form>
+          <p className="mt-2 text-center text-xs text-[var(--foreground-muted)]">
+            Новое письмо можно запросить через минуту после предыдущего.
+          </p>
         </Card>
       </NarrowFormPage>
     );
