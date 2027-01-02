@@ -18,9 +18,10 @@
  * Уменьшить остаток товара Bazon у себя нельзя: ближайшая синхронизация вернула
  * бы его, и отданную деталь купил бы другой.
  *
- * ## Заказ, ставший сделкой в Bazon
+ * ## Заказ или наряд, ставший сделкой в Bazon
  *
- * Bazon сам держит деталь резервом и отдаёт остаток уже без неё. Такую часть
+ * Бронь помнит свою сделку (`saleId`): строка сметы может исчезнуть, а отданную
+ * деталь всё равно закроет выдача. Bazon сам держит деталь резервом и отдаёт остаток уже без неё. Такую часть
  * брони помечает `externalQty`, и синхронизация прибавляет её к остатку
  * (`externallyReserved`): бронь вычитается один раз, а при отказе от Bazon
  * остаётся обычной бронью. Закрывает её выдача сделки (`closeExternallyReserved`),
@@ -33,13 +34,12 @@
  *
  * ## Порядок замков
  *
- * Строка подключения (`lockStockOwner`) → заказ (`lockOrders`) → товары и
- * брони. Иначе deadlock со сменой режима (lib/integrations/bazon/mode.ts) и
+ * Строка подключения (`lockStockOwner`) → сделка CRM (`lockDeals`) → заказ (`lockOrders`) → смета
+ * (`lockEstimate`) → товары и брони. Иначе deadlock со сменой режима (lib/integrations/bazon/mode.ts) и
  * между менеджером и воркером сделок.
  */
 
 import { OPEN_HOLD_STATUSES } from "./available";
-import { requestSaleCancel } from "@/lib/integrations/bazon/sale-queue";
 import { syncSoldOutUsedPart } from "./sold-out";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- Prisma-клиент без типов (см. geleoteka-conventions) */
@@ -91,6 +91,16 @@ export async function lockOrders(tx: Db, where: { orderId: string } | { dealIds:
     ? tx.$queryRaw`SELECT id FROM "PartOrder" WHERE id = ${where.orderId} FOR UPDATE`
     : tx.$queryRaw`SELECT id FROM "PartOrder" WHERE "dealId" = ANY(${where.dealIds}) ORDER BY id FOR UPDATE`)) as Array<{ id: string }>;
   return rows.map((r) => r.id);
+}
+
+/** Захватить сделки CRM до конца транзакции: удаление сделки идёт по очереди с нарядом и согласованием. */
+export async function lockDeals(tx: Db, dealIds: string[]): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM "Deal" WHERE id = ANY(${dealIds}) ORDER BY id FOR UPDATE`;
+}
+
+/** Захватить смету до конца транзакции: её брони меняют и менеджер, и сделка Bazon. */
+export async function lockEstimate(tx: Db, estimateId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM "Estimate" WHERE id = ${estimateId} FOR UPDATE`;
 }
 
 // ── Остаток ──────────────────────────────────────────────────────────────────
@@ -153,12 +163,12 @@ async function reservedBySalesUnmarked(tx: Db, partId: string): Promise<number> 
       // Черновик, который ждёт человека, деталь точно не держит.
       NOT: { status: "ATTENTION", externalState: "draft", cancelRequested: false },
     },
-    select: { orderId: true },
-  })) as Array<{ orderId: string }>;
+    select: { id: true },
+  })) as Array<{ id: string }>;
   if (!open.length) return 0;
   // Снятая бронь тоже считается: заказ отменён, но сделка ещё держит деталь.
   const holds = (await tx.partHold.findMany({
-    where: { partId, sourceType: "ORDER", sourceId: { in: open.map((s) => s.orderId) }, status: { not: "CLOSED" } },
+    where: { partId, saleId: { in: open.map((s) => s.id) }, status: { not: "CLOSED" } },
     select: { qty: true, externalQty: true },
   })) as Array<{ qty: number; externalQty: number }>;
   return holds.reduce((sum, h) => sum + h.qty - h.externalQty, 0);
@@ -176,9 +186,10 @@ interface HoldRow {
   externalQty: number;
   status: HoldStatus;
   sourceId: string;
+  saleId: string | null;
 }
 
-const HOLD_ROW = { id: true, partId: true, qty: true, externalQty: true, status: true, sourceId: true };
+const HOLD_ROW = { id: true, partId: true, qty: true, externalQty: true, status: true, sourceId: true, saleId: true };
 
 /**
  * Забронировать. Повтор безопасен; изменилось количество — правит ту же бронь.
@@ -204,8 +215,33 @@ async function hold(
   });
 }
 
+/** Держать больше нечего: сделку в Bazon тоже нужно отменить. Отменит воркер (sales.ts). */
+async function requestSaleCancel(tx: Db, where: Record<string, unknown>): Promise<void> {
+  await tx.externalSale.updateMany({
+    where: { ...where, status: { notIn: ["DONE", "CANCELED"] } },
+    data: { cancelRequested: true, attempts: 0, nextAttemptAt: null },
+  });
+}
+
+/** Отдать брони сделке. */
+export async function assignToSale(tx: Db, saleId: string, holdIds: readonly string[]): Promise<void> {
+  await tx.partHold.updateMany({ where: { id: { in: [...holdIds] } }, data: { saleId } });
+}
+
 async function releaseWhere(tx: Db, where: Record<string, unknown>): Promise<number> {
+  const inSales = (await tx.partHold.findMany({ where: { ...where, saleId: { not: null } }, select: { saleId: true } })) as Array<{ saleId: string }>;
   const res = (await tx.partHold.updateMany({ where, data: { status: "RELEASED", externalQty: 0, closedAt: new Date() } })) as { count: number };
+  // Сделке больше нечего держать — отменяем и её. Отдали хоть одну деталь —
+  // сделка нужна, чтобы её выдать.
+  const sales = [...new Set(inSales.map((h) => h.saleId))];
+  if (sales.length) {
+    const used = (await tx.partHold.findMany({
+      where: { saleId: { in: sales }, status: { not: "RELEASED" } },
+      select: { saleId: true },
+    })) as Array<{ saleId: string }>;
+    const keep = new Set(used.map((h) => h.saleId));
+    await requestSaleCancel(tx, { id: { in: sales.filter((id) => !keep.has(id)) } });
+  }
   return res.count;
 }
 
@@ -238,6 +274,24 @@ async function partLines(tx: Db, estimateId: string): Promise<PartLineRow[]> {
   })) as PartLineRow[];
 }
 
+/**
+ * Вернуть брони строкам, у которых живой брони нет. Количество у прежней брони
+ * не трогаем: часть деталей могла уже уйти сделкой.
+ */
+async function reholdLines(tx: Db, all: PartLineRow[], actorId?: string): Promise<void> {
+  const lines = all.filter((l) => Math.round(l.qty) > 0);
+  const known = (await tx.partHold.findMany({
+    where: { sourceType: "ESTIMATE_LINE", sourceId: { in: lines.map((l) => l.id) } },
+    select: { sourceId: true },
+  })) as Array<{ sourceId: string }>;
+  const has = new Set(known.map((h) => h.sourceId));
+  await tx.partHold.updateMany({
+    where: { sourceType: "ESTIMATE_LINE", sourceId: { in: [...has] }, status: "RELEASED" },
+    data: { status: "HELD", closedAt: null },
+  });
+  for (const l of lines) if (!has.has(l.id)) await holdForLine(tx, { lineId: l.id, partId: l.partId, qty: l.qty, actorId });
+}
+
 /** Забронировать все детали сметы (копия отклонённой или истёкшей). */
 export async function holdEstimateParts(tx: Db, estimateId: string, actorId?: string): Promise<void> {
   for (const line of await partLines(tx, estimateId)) await holdForLine(tx, { lineId: line.id, partId: line.partId, qty: line.qty, actorId });
@@ -245,8 +299,38 @@ export async function holdEstimateParts(tx: Db, estimateId: string, actorId?: st
 
 /** Снять все брони сметы (отклонена, заменена, удалена). Отданное остаётся отданным. */
 export async function releaseEstimateParts(tx: Db, estimateId: string): Promise<void> {
+  await lockEstimate(tx, estimateId);
   const ids = (await partLines(tx, estimateId)).map((l) => l.id);
   if (ids.length) await releaseWhere(tx, { sourceType: "ESTIMATE_LINE", sourceId: { in: ids }, status: "HELD" });
+}
+
+/** Согласованная смета сделки CRM, если по ней больше никто не работает. */
+async function idleApprovedEstimate(tx: Db, input: { dealId: string; except: string }): Promise<string | null> {
+  const where = { dealId: input.dealId, id: { not: input.except }, status: { not: "CANCELLED" } };
+  if (((await tx.repairOrder.count({ where })) as number) || ((await tx.partShipment.count({ where })) as number)) return null;
+  const estimate = (await tx.estimate.findFirst({
+    where: { dealId: input.dealId, stage: "APPROVED" },
+    orderBy: { approvedAt: "desc" },
+    select: { id: true },
+  })) as { id: string } | null;
+  return estimate?.id ?? null;
+}
+
+/** Наряд отменён или удаляется: его детали снова свободны. Уже отданное остаётся отданным. */
+export async function releaseRepair(tx: Db, input: { dealId: string; repairOrderId: string }): Promise<void> {
+  await lockStockOwner(tx);
+  const estimateId = await idleApprovedEstimate(tx, { dealId: input.dealId, except: input.repairOrderId });
+  if (estimateId) await releaseEstimateParts(tx, estimateId);
+}
+
+/** Отменённый наряд вернули в работу: бронируем детали заново. Возвращает смету, по которой их забронировали. */
+export async function restoreRepair(tx: Db, input: { dealId: string; repairOrderId: string; actorId?: string }): Promise<string | null> {
+  await lockStockOwner(tx);
+  const estimateId = await idleApprovedEstimate(tx, { dealId: input.dealId, except: input.repairOrderId });
+  if (!estimateId) return null;
+  await lockEstimate(tx, estimateId);
+  await reholdLines(tx, await partLines(tx, estimateId), input.actorId);
+  return estimateId;
 }
 
 /**
@@ -258,17 +342,24 @@ export async function releaseEstimateParts(tx: Db, estimateId: string): Promise<
 export async function releaseDeals(tx: Db, dealIds: string[]): Promise<void> {
   if (!dealIds.length) return;
   await lockStockOwner(tx);
+  await lockDeals(tx, dealIds);
   const orderIds = await lockOrders(tx, { dealIds });
-  const estimates = (await tx.estimate.findMany({ where: { dealId: { in: dealIds } }, select: { id: true } })) as Array<{ id: string }>;
+  const estimates = (await tx.estimate.findMany({ where: { dealId: { in: dealIds } }, select: { id: true }, orderBy: { id: "asc" } })) as Array<{ id: string }>;
   for (const e of estimates) await releaseEstimateParts(tx, e.id);
   if (!orderIds.length) return;
   await releaseWhere(tx, { sourceType: "ORDER", sourceId: { in: orderIds }, status: "HELD" });
-  await requestSaleCancel(tx, orderIds);
+  await requestSaleCancel(tx, { sourceType: "ORDER", sourceId: { in: orderIds } });
 }
 
-/** Заказ отменён: деталь никуда не ушла — снимаем и брони, и ожидания списания. */
-export async function releaseOrder(tx: Db, orderId: string): Promise<number> {
-  await requestSaleCancel(tx, [orderId]);
+/**
+ * Заказ отменён: деталь никуда не ушла — снимаем и брони, и ожидания списания.
+ * Заказ, созданный из сметы, своих броней не имеет: их держит смета.
+ */
+export async function releaseOrder(tx: Db, input: { orderId: string; dealId: string }): Promise<number> {
+  const { orderId, dealId } = input;
+  const estimateId = await idleApprovedEstimate(tx, { dealId, except: orderId });
+  if (estimateId) await releaseEstimateParts(tx, estimateId);
+  await requestSaleCancel(tx, { sourceType: "ORDER", sourceId: orderId });
   return releaseWhere(tx, {
     status: { in: [...OPEN_HOLD_STATUSES] },
     OR: [
@@ -287,10 +378,20 @@ interface IssueDocument {
   id: string;
 }
 
-/** Деталь отдана, но списать её должен человек в Bazon. */
+/** Деталь отдана, но провести это в Bazon должен человек. */
 export interface IssuedExternally {
   partId: string;
   qty: number;
+  /** Деталь в сделке или вот-вот в ней окажется: сделку нужно выдать, а не списывать деталь. */
+  saleId: string | null;
+  /** В Bazon этой детали так и не было: после прихода её надо сразу списать. */
+  missing?: true;
+}
+
+/** Сделка этой брони, если она ещё в работе и человека не ждёт. */
+async function liveSale(tx: Db, saleId: string | null): Promise<{ id: string; sentAt: Date | null } | null> {
+  if (!saleId) return null;
+  return tx.externalSale.findFirst({ where: { id: saleId, status: { in: ["QUEUED", "OPEN"] }, cancelRequested: false }, select: { id: true, sentAt: true } });
 }
 
 /**
@@ -300,9 +401,10 @@ export interface IssuedExternally {
 async function issue(tx: Db, h: HoldRow, doc: IssueDocument, external: boolean): Promise<IssuedExternally | null> {
   const onHand = await lockOnHand(tx, h.partId);
   const now = new Date();
+  const sale = external ? await liveSale(tx, h.saleId) : null;
   // Остатка уже меньше, чем отдали, — в Bazon списали раньше нас, ждать нечего.
-  // Зарезервированное сделкой ждёт её выдачи при любом остатке.
-  const awaiting = external && (h.externalQty > 0 || onHand >= h.qty);
+  // Но если сделка уже отправлена, остаток мог уменьшить её резерв: ждём выдачи.
+  const awaiting = external && (h.externalQty > 0 || onHand >= h.qty || Boolean(sale?.sentAt));
   const moved = (await tx.partHold.updateMany({
     where: { id: h.id, status: "HELD" },
     data: {
@@ -314,7 +416,10 @@ async function issue(tx: Db, h: HoldRow, doc: IssueDocument, external: boolean):
     },
   })) as { count: number };
   if (!moved.count) return null;
-  if (external) return awaiting ? { partId: h.partId, qty: h.qty } : null;
+  if (external) {
+    if (awaiting) return { partId: h.partId, qty: h.qty, saleId: sale?.id ?? null };
+    return sale ? { partId: h.partId, qty: h.qty, saleId: null, missing: true } : null;
+  }
   await takeFromOnHand(tx, h.partId, h.qty, onHand);
   return null;
 }
@@ -364,6 +469,7 @@ export async function issueApprovedEstimateParts(
     select: { id: true },
   })) as { id: string } | null;
   if (!estimate) return [];
+  await lockEstimate(tx, estimate.id);
   // Позиции заказа с сайта отдаёт сам заказ (issueOrderHolds). Они повторены в
   // смете розничной сделки, и, согласуй её кто-нибудь, деталь ушла бы дважды.
   const retail = (await tx.partOrderItem.findMany({
@@ -373,8 +479,8 @@ export async function issueApprovedEstimateParts(
   const soldByOrder = new Set(retail.map((i) => i.partId));
   const lines = (await partLines(tx, estimate.id)).filter((l) => !soldByOrder.has(l.partId));
   // Строка без живой брони (заведена до учёта броней, снята раньше) всё равно
-  // отдана: заводим бронь и тут же её расходуем. Отданную hold() не тронет.
-  for (const l of lines) await holdForLine(tx, { lineId: l.id, partId: l.partId, qty: l.qty, actorId: input.actorId });
+  // отдана: заводим бронь и тут же её расходуем.
+  await reholdLines(tx, lines, input.actorId);
   const rows = (await tx.partHold.findMany({
     where: { sourceType: "ESTIMATE_LINE", sourceId: { in: lines.map((l) => l.id) }, status: "HELD" },
     select: HOLD_ROW,
@@ -451,14 +557,19 @@ export async function externallyReserved(client: Db, partIds: readonly string[])
   return new Map(rows.map((r) => [r.partId, r._sum.externalQty ?? 0]));
 }
 
-/** Записать, сколько каждой детали заказа держит сделка. Чего нет в списке, того Bazon не держит. */
-export async function setExternallyReserved(tx: Db, orderId: string, byPart: ReadonlyMap<string, number>): Promise<void> {
+/** Записать, сколько каждой детали держит сделка. Чего нет в списке, того Bazon не держит. */
+export async function setExternallyReserved(tx: Db, saleId: string, byPart: ReadonlyMap<string, number>): Promise<void> {
   const rows = (await tx.partHold.findMany({
-    where: { sourceType: "ORDER", sourceId: orderId, status: { in: [...OPEN_HOLD_STATUSES] } },
+    where: { saleId, status: { in: [...OPEN_HOLD_STATUSES] } },
     select: HOLD_ROW,
+    orderBy: [{ partId: "asc" }, { id: "asc" }],
   })) as HoldRow[];
+  // Одна деталь может стоять в смете двумя строками: делим на всех.
+  const left = new Map(byPart);
   for (const row of rows) {
-    const externalQty = Math.max(0, Math.min(row.qty, Math.floor(byPart.get(row.partId) ?? 0)));
+    const has = Math.max(0, Math.floor(left.get(row.partId) ?? 0));
+    const externalQty = Math.min(row.qty, has);
+    left.set(row.partId, has - externalQty);
     if (externalQty !== row.externalQty) await tx.partHold.update({ where: { id: row.id }, data: { externalQty } });
   }
 }
@@ -468,11 +579,11 @@ export async function setExternallyReserved(tx: Db, orderId: string, byPart: Rea
  * не держит деталь, и до прохода её купили бы второй раз. Чего в сделке не
  * хватило, остаётся ждать списания.
  */
-export async function closeExternallyReserved(tx: Db, orderId: string): Promise<void> {
+export async function closeExternallyReserved(tx: Db, saleId: string): Promise<void> {
   const rows = (await tx.partHold.findMany({
-    where: { sourceType: "ORDER", sourceId: orderId, status: { in: [...OPEN_HOLD_STATUSES] }, externalQty: { gt: 0 } },
+    where: { saleId, status: { in: [...OPEN_HOLD_STATUSES] }, externalQty: { gt: 0 } },
     select: HOLD_ROW,
-    orderBy: { partId: "asc" },
+    orderBy: [{ partId: "asc" }, { id: "asc" }],
   })) as HoldRow[];
   for (const row of rows) {
     const onHand = await lockOnHand(tx, row.partId);
@@ -525,7 +636,7 @@ export interface OpenHold {
   /** «Заказ-наряд RO-12», «Заказ PO-7», «Смета EST-3». */
   document: string;
   href: string | null;
-  /** Деталь держит сделка Bazon: её номер. Выдадут сделку — бронь закроется сама. */
+  /** Деталь держит сделка Bazon: её номер; "" — сделка ещё создаётся. Выдадут сделку — бронь закроется сама. */
   sale: string | null;
 }
 
@@ -569,16 +680,22 @@ async function describeOpen(client: Db, where: Record<string, unknown>): Promise
       select: { id: true, estimate: { select: { id: true, number: true } } },
     }),
     client.externalSale.findMany({
-      where: { orderId: { in: rows.filter((r) => r.externalQty > 0).map((r) => r.sourceId) } },
-      select: { orderId: true, externalNumber: true, externalId: true },
+      where: { id: { in: ids((r) => r.saleId) } },
+      select: { id: true, externalNumber: true, externalId: true, status: true },
     }),
   ])) as [
     Array<{ id: string; orderNumber: string | null }>,
     Array<{ id: string; roNumber: string | null }>,
     Array<{ id: string; estimate: { id: string; number: string | null } }>,
-    Array<{ orderId: string; externalNumber: string | null; externalId: string | null }>,
+    Array<{ id: string; externalNumber: string | null; externalId: string | null; status: string }>,
   ];
-  const saleNo = new Map(sales.map((s) => [s.orderId, s.externalNumber ?? s.externalId]));
+  const saleById = new Map(sales.map((s) => [s.id, s]));
+  const saleOf = (r: OpenHoldRow): string | null => {
+    const sale = saleById.get(r.saleId ?? "");
+    if (r.externalQty > 0) return sale?.externalNumber ?? sale?.externalId ?? "";
+    // Сделка остановилась или закрыта — деталь списывает человек.
+    return sale && (sale.status === "QUEUED" || sale.status === "OPEN") ? "" : null;
+  };
   const orderNo = new Map(orders.map((o) => [o.id, o.orderNumber]));
   const roNo = new Map(ros.map((r) => [r.id, r.roNumber]));
   const estimateOf = new Map(lines.map((l) => [l.id, l.estimate]));
@@ -609,7 +726,7 @@ async function describeOpen(client: Db, where: Record<string, unknown>): Promise
       since: r.issuedAt ?? r.createdAt,
       document: `${kind} ${number ?? ""}`.trim() + (href ? "" : " (удалён)"),
       href,
-      sale: r.externalQty > 0 ? (saleNo.get(r.sourceId) ?? "") : null,
+      sale: saleOf(r),
     };
   });
 }

@@ -383,7 +383,7 @@ describe.sequential("синхронизация Bazon на живой базе",
   it("наряд закрыли раньше, чем списали в Bazon: деталь не возвращается в продажу", async () => {
     const partId = await usedPart(20);
     const doc = await makeDocument(partId);
-    expect(await closeRo(doc)).toEqual([{ partId, qty: 1 }]);
+    expect(await closeRo(doc)).toEqual([{ partId, qty: 1, saleId: null }]);
     expect(await stockOf(20)).toEqual({ quantity: 1, reserved: 1, isActive: true });
     await run(); // Bazon ещё не знает — доступно по-прежнему 0
     expect(await stockOf(20)).toMatchObject({ quantity: 1, reserved: 1 });

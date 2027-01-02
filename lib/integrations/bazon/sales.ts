@@ -1,5 +1,6 @@
 /**
- * Заказ с сайта → сделка в Bazon с резервом, и обратно: состояние сделки → заказ.
+ * Заказ с сайта или согласованная смета → сделка в Bazon с резервом, и обратно:
+ * состояние сделки → заказ и брони.
  *
  * Покупатель Bazon не ждёт: заказ и бронь сохраняются у нас, а поручение
  * создать сделку ложится в той же транзакции (sale-queue.ts). Этот модуль
@@ -13,6 +14,12 @@
  * ответа не было, в следующий раз сначала ищем сделку по `source_id` и создаём
  * новую, только когда Bazon успел бы её показать.
  *
+ * ## Смета
+ *
+ * Детали для ремонта часто ещё едут. Что есть — уходит в сделку сразу, а на
+ * остальное заводится отдельная: она создастся, когда деталь появится в Bazon.
+ * Статус наряда сделка не меняет: ремонт заканчивает мастер, а не склад.
+ *
  * ## Чего здесь нет
  *
  * Оплаты, выдачи и возврата: их проводит человек в Bazon, сайт только узнаёт.
@@ -20,13 +27,15 @@
 
 import "server-only";
 
-import { normalizePhone } from "@/lib/utils";
+import { isPlausibleEmail } from "@/lib/email/send";
+import { formatPrice, normalizePhone } from "@/lib/utils";
 import { changeOrderStatus } from "@/lib/orders/order-status";
 import { OPEN_HOLD_STATUSES } from "@/lib/stock/available";
-import { closeExternallyReserved, lockOrders, lockStockOwner, setExternallyReserved } from "@/lib/stock/holds";
+import { closeExternallyReserved, lockEstimate, lockOrders, lockStockOwner, setExternallyReserved } from "@/lib/stock/holds";
 import { freeStock, parseProductsPage, parseSettings, type BazonSettings } from "./catalog";
 import { bazonTime } from "./capabilities";
 import { BazonError, type BazonTransport, type BazonWriteMethod } from "./client";
+import { openSale, queueEstimateSale, saleWanted, type SaleSource } from "./sale-queue";
 import { BazonSession, type SessionStore } from "./session";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- Prisma-клиент без типов (см. geleoteka-conventions) */
@@ -39,6 +48,8 @@ const TRIAL_SOURCE = "site-trial";
 const RESERVE_DAYS = 30;
 /** Через сколько после запроса без ответа считаем, что Bazon сделку не создал. */
 const SETTLE_MS = 2 * 60_000;
+/** Как часто смотреть, не приехала ли деталь для сметы. */
+const RESTOCK_MS = 30 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const LEASE_MS = 10 * 60_000;
 /** Сколько поручений за один шаг: остальное — через 15 секунд. */
@@ -143,6 +154,8 @@ export interface SaleLine {
   product_id: number;
   amount: number;
   storage_id: number;
+  /** Согласованная с клиентом цена, если в Bazon она другая. */
+  cost?: number;
 }
 
 /** Разложить потребность по складам, которые видит витрина. null — не хватает. */
@@ -198,7 +211,7 @@ async function findOrCreateContractor(api: BazonApi, c: { name: string; phone: s
   const known = await find(phoneForms(phone)[0]);
   if (known) return known;
   try {
-    const body = (await api.post("/setContractor", { name: c.name.slice(0, 255), type: "person", phone, email: c.email })) as {
+    const body = (await api.post("/setContractor", { name: c.name.slice(0, 255), type: "person", phone, ...(isPlausibleEmail(c.email) ? { email: c.email } : {}) })) as {
       contractor?: { id?: unknown };
     } | null;
     return typeof body?.contractor?.id === "number" ? body.contractor.id : null;
@@ -218,8 +231,9 @@ async function findOrCreateContractor(api: BazonApi, c: { name: string; phone: s
 interface SaleRow {
   id: string;
   connectionId: string;
-  orderId: string;
-  orderNumber: string | null;
+  sourceType: SaleSource;
+  sourceId: string;
+  sourceNumber: string | null;
   status: "QUEUED" | "OPEN" | "ATTENTION";
   cancelRequested: boolean;
   externalId: string | null;
@@ -227,6 +241,9 @@ interface SaleRow {
   reservedAt: Date | null;
   attempts: number;
 }
+
+/** Чем сделка помечена в Bazon. У сметы сделок бывает несколько, поэтому у каждой свой номер. */
+const sourceKey = (row: SaleRow): string => (row.sourceType === "ORDER" ? row.sourceId : row.id);
 
 interface Ctx {
   db: Db;
@@ -242,8 +259,11 @@ class NeedsHuman extends Error {}
 class Stopped extends Error {}
 /** Рано: попробовать ещё раз в срок. */
 class TryLater extends Error {
-  constructor(readonly delayMs: number) {
-    super("later");
+  constructor(
+    readonly delayMs: number,
+    message = "Проверяем, создалась ли сделка в Bazon",
+  ) {
+    super(message);
   }
 }
 
@@ -267,10 +287,23 @@ async function productIds(db: Db, connectionId: string, partIds: string[]): Prom
   return new Map(links.map((l) => [l.localId, Number(l.externalId)]));
 }
 
+/** Захватить то, из чего родилась сделка: его меняют и люди. */
+async function lockSource(tx: Db, row: SaleRow): Promise<void> {
+  await lockStockOwner(tx);
+  if (row.sourceType === "ORDER") await lockOrders(tx, { orderId: row.sourceId });
+  else await lockEstimate(tx, row.sourceId);
+}
+
+/** Отмену довели до конца, а смету тем временем вернули в работу: деталям нужна новая сделка. */
+async function requeueIfWanted(tx: Db, row: SaleRow): Promise<void> {
+  if (row.sourceType === "ESTIMATE" && (await saleWanted(tx, row))) await queueEstimateSale(tx, row.sourceId);
+}
+
 /** Привести заказ и брони к состоянию сделки. */
 async function applySale(ctx: Ctx, row: SaleRow, sale: BazonSale): Promise<void> {
   const stage = saleStage(sale.state);
   const reservedAt = stage === "HELD" || stage === "SHIPPED" ? (row.reservedAt ?? ctx.now()) : row.reservedAt;
+  const isOrder = row.sourceType === "ORDER";
   const common = {
     externalId: sale.id,
     externalNumber: sale.number,
@@ -283,69 +316,76 @@ async function applySale(ctx: Ctx, row: SaleRow, sale: BazonSale): Promise<void>
   };
   await ctx.db.$transaction(
     async (tx: Db) => {
-      await lockStockOwner(tx);
-      await lockOrders(tx, { orderId: row.orderId });
+      await lockSource(tx, row);
       const mode = (await tx.integrationConnection.findUnique({ where: { id: ctx.connectionId }, select: { mode: true } })) as { mode: string } | null;
       // Bazon отключили, пока мы ждали ответа: остаток уже наш.
       if (mode?.mode !== "READ_APPLY") return;
       const save = (data: Record<string, unknown>): Promise<unknown> => tx.externalSale.update({ where: { id: row.id }, data: { ...common, ...data } });
-      const order = (await tx.partShipment.findUnique({ where: { id: row.orderId }, select: { status: true } })) as { status: string } | null;
-      const active = order !== null && order.status !== "CANCELLED";
+      const order = isOrder
+        ? ((await tx.partShipment.findUnique({ where: { id: row.sourceId }, select: { status: true } })) as { status: string } | null)
+        : null;
+      const wanted = await saleWanted(tx, row);
 
       if (stage === "CANCELED") {
-        await setExternallyReserved(tx, row.orderId, new Map());
-        const shipped = active && order.status !== "PROCESSING";
+        await setExternallyReserved(tx, row.id, new Map());
+        const shipped = wanted && order !== null && order.status !== "PROCESSING";
+        const message = shipped
+          ? "Сделку отменили в Bazon, а заказ на сайте уже отправлен — проверьте остаток"
+          : wanted && !isOrder && !row.cancelRequested
+            ? "Сделку отменили в Bazon, а детали по смете ещё нужны. Их держит только сайт: продажу проведите в Bazon сами"
+            : null;
         // Сначала закрываем поручение: отмена заказа иначе попросила бы отменить сделку ещё раз.
-        await save({
-          status: "CANCELED",
-          message: shipped ? "Сделку отменили в Bazon, а заказ на сайте уже отправлен — проверьте остаток" : null,
-        });
+        await save({ status: "CANCELED", message });
+        if (row.cancelRequested) await requeueIfWanted(tx, row);
         // Отмену просили мы, а заказ с тех пор вернули в работу — решение человека не трогаем.
-        if (active && !shipped && !row.cancelRequested) await changeOrderStatus(tx, { orderId: row.orderId, to: "CANCELLED" });
+        else if (isOrder && wanted && !shipped) await changeOrderStatus(tx, { orderId: row.sourceId, to: "CANCELLED" });
         return;
       }
 
       if (stage === "SHIPPED" || stage === "DONE") {
-        if (active) {
-          const held = (await tx.partHold.findMany({
-            where: { sourceType: "ORDER", sourceId: row.orderId, status: { in: [...OPEN_HOLD_STATUSES] } },
-            select: { partId: true },
-          })) as Array<{ partId: string }>;
-          await markReserved(ctx, tx, row, sale, held.map((h) => h.partId));
+        if (wanted) await markReserved(ctx, tx, row, sale);
+        if (wanted && order) {
           const to = stage === "DONE" ? "COMPLETED" : "SHIPPED";
           const back = order.status === "COMPLETED" && to === "SHIPPED";
-          if (order.status !== to && !back) await changeOrderStatus(tx, { orderId: row.orderId, to });
+          if (order.status !== to && !back) await changeOrderStatus(tx, { orderId: row.sourceId, to });
         }
+        // Брони сметы закрывает и первая «сдана в транспортную», поэтому отмену
+        // узнаём по тому, что все они сняты.
+        const dropped = isOrder ? !wanted : !(await tx.partHold.count({ where: { saleId: row.id, status: { not: "RELEASED" } } }));
         // И без заказа: его могли удалить уже отправленным, а бронь осталась.
-        await closeExternallyReserved(tx, row.orderId);
+        await closeExternallyReserved(tx, row.id);
         await save({
           status: stage === "DONE" ? "DONE" : "OPEN",
           cancelRequested: false,
-          message: active ? null : "Заказ на сайте отменён, но сделку в Bazon уже выдали",
+          message: dropped ? `${isOrder ? "Заказ на сайте отменён" : "Детали по смете больше не нужны"}, но сделку в Bazon уже выдали` : null,
         });
         return;
       }
 
-      if (stage === "HELD" && active) {
-        const held = (await tx.partHold.findMany({
-          where: { sourceType: "ORDER", sourceId: row.orderId, status: { in: [...OPEN_HOLD_STATUSES] } },
-          select: { partId: true },
-        })) as Array<{ partId: string }>;
-        const missing = await markReserved(ctx, tx, row, sale, held.map((h) => h.partId));
+      if (stage === "HELD" && wanted) {
+        const missing = await markReserved(ctx, tx, row, sale);
         await save({
           status: missing ? "ATTENTION" : "OPEN",
-          message: missing ? `Состав сделки в Bazon отличается от заказа: не хватает позиций — ${missing}` : null,
+          message: missing ? `Состав сделки в Bazon отличается от ${isOrder ? "заказа" : "сметы"}: не хватает позиций — ${missing}` : null,
         });
         return;
       }
 
       // Черновик или незнакомое состояние: Bazon деталь не держит, держим мы.
-      await setExternallyReserved(tx, row.orderId, new Map());
-      const lostReserve = stage === "DRAFT" && row.reservedAt !== null && active && !row.cancelRequested;
+      await setExternallyReserved(tx, row.id, new Map());
+      const lostReserve = stage === "DRAFT" && row.reservedAt !== null && wanted && !row.cancelRequested;
+      // Детали уже не нужны, а сделка осталась. В отмене Bazon мог и отказать —
+      // тогда ждём человека и сами не повторяем.
+      const orphan = !wanted && stage !== "UNKNOWN" && row.status !== "ATTENTION";
       await save({
+        ...(orphan ? { cancelRequested: true } : {}),
         status: lostReserve || stage === "UNKNOWN" ? "ATTENTION" : row.status === "QUEUED" ? "OPEN" : row.status,
         ...(lostReserve
-          ? { message: "Резерв в Bazon снят, а заказ ещё открыт: зарезервируйте сделку снова или отмените заказ" }
+          ? {
+              message: isOrder
+                ? "Резерв в Bazon снят, а заказ ещё открыт: зарезервируйте сделку снова или отмените заказ"
+                : "Резерв в Bazon снят, а детали по смете ещё нужны: зарезервируйте сделку снова",
+            }
           : stage === "UNKNOWN"
             ? { message: `Незнакомое состояние сделки в Bazon: ${sale.state.slice(0, 40)}` }
             : {}),
@@ -355,28 +395,36 @@ async function applySale(ctx: Ctx, row: SaleRow, sale: BazonSale): Promise<void>
   );
 }
 
-/** Отметить, что из броней держит сделка. Возвращает число деталей Bazon, которых в ней нет или мало. */
-async function markReserved(ctx: Ctx, tx: Db, row: SaleRow, sale: BazonSale, partIds: string[]): Promise<number> {
+/** Незакрытые брони сделки. */
+async function openHolds(db: Db, saleId: string): Promise<Array<{ id: string; partId: string; qty: number; externalQty: number; sourceId: string }>> {
+  return db.partHold.findMany({
+    where: { saleId, status: { in: [...OPEN_HOLD_STATUSES] } },
+    select: { id: true, partId: true, qty: true, externalQty: true, sourceId: true },
+    orderBy: [{ partId: "asc" }, { id: "asc" }],
+  });
+}
+
+/** Отметить, что из броней держит сделка. Возвращает число деталей, которых в ней нет или мало. */
+async function markReserved(ctx: Ctx, tx: Db, row: SaleRow, sale: BazonSale): Promise<number> {
   if (!sale.items) return 0;
-  const ids = await productIds(tx, ctx.connectionId, partIds);
-  const byPart = new Map([...ids].map(([partId, productId]) => [partId, sale.items?.get(String(productId)) ?? 0]));
-  await setExternallyReserved(tx, row.orderId, byPart);
-  const holds = (await tx.partHold.findMany({
-    where: { sourceType: "ORDER", sourceId: row.orderId, status: { in: [...OPEN_HOLD_STATUSES] }, partId: { in: [...ids.keys()] } },
-    select: { qty: true, externalQty: true },
-  })) as Array<{ qty: number; externalQty: number }>;
-  return holds.filter((h) => h.externalQty < h.qty).length;
+  const ids = await productIds(tx, ctx.connectionId, (await openHolds(tx, row.id)).map((h) => h.partId));
+  await setExternallyReserved(tx, row.id, new Map([...ids].map(([partId, productId]) => [partId, sale.items?.get(String(productId)) ?? 0])));
+  return (await openHolds(tx, row.id)).filter((h) => ids.has(h.partId) && h.externalQty < h.qty).length;
 }
 
 async function cancelSale(ctx: Ctx, row: SaleRow): Promise<void> {
   let sale: BazonSale | null = null;
   if (row.externalId) sale = await getSale(ctx.api, row.externalId);
   else if (row.sentAt) {
-    sale = (await findBySource(ctx.api, SALE_SOURCE, row.orderId, row.sentAt))[0] ?? null;
+    sale = (await findBySource(ctx.api, SALE_SOURCE, sourceKey(row), row.sentAt))[0] ?? null;
     if (!sale && ctx.now().getTime() - row.sentAt.getTime() < SETTLE_MS) throw new TryLater(SETTLE_MS);
   }
   if (!sale) {
-    await patch(ctx, row, { status: "CANCELED", message: null });
+    await ctx.db.$transaction(async (tx: Db) => {
+      await lockSource(tx, row);
+      await tx.externalSale.update({ where: { id: row.id }, data: { status: "CANCELED", message: null, nextAttemptAt: null } });
+      await requeueIfWanted(tx, row);
+    });
     return;
   }
   const stage = saleStage(sale.state);
@@ -397,73 +445,151 @@ async function cancelSale(ctx: Ctx, row: SaleRow): Promise<void> {
   await applySale(ctx, { ...row, cancelRequested: true }, sale);
 }
 
-interface OrderRow {
-  status: string;
-  contactName: string;
-  contactPhone: string;
-  contactEmail: string;
+/** Что написать в сделке: кому, по какому документу и по какой цене. */
+interface Subject {
+  title: string;
+  buyer: { name: string; phone: string; email: string } | null;
   notes: string | null;
-  items: Array<{ partId: string; quantity: number; part: { name: string } }>;
+  /** Товары документа, которых нет в Bazon. */
+  extra(known: ReadonlySet<string>): string[];
+  nameOf(partId: string): string;
+  /** Цена для покупателя по строке брони. */
+  priceOf(hold: { partId: string; sourceId: string }): number | undefined;
+}
+
+async function orderSubject(db: Db, row: SaleRow): Promise<Subject | null> {
+  const order = (await db.partShipment.findUnique({
+    where: { id: row.sourceId },
+    select: {
+      contactName: true,
+      contactPhone: true,
+      contactEmail: true,
+      notes: true,
+      items: { select: { partId: true, quantity: true, unitPrice: true, part: { select: { name: true } } } },
+    },
+  })) as {
+    contactName: string;
+    contactPhone: string;
+    contactEmail: string;
+    notes: string | null;
+    items: Array<{ partId: string; quantity: number; unitPrice: number; part: { name: string } }>;
+  } | null;
+  if (!order) return null;
+  const items = new Map(order.items.map((i) => [i.partId, i]));
+  return {
+    title: `Заказ ${row.sourceNumber ?? ""} с сайта`.replace("  ", " "),
+    buyer: { name: order.contactName, phone: order.contactPhone, email: order.contactEmail },
+    notes: order.notes,
+    extra: (known) => order.items.filter((i) => !known.has(i.partId)).map((i) => `${i.part.name} × ${i.quantity}`),
+    nameOf: (partId) => items.get(partId)?.part.name ?? "деталь",
+    priceOf: (h) => items.get(h.partId)?.unitPrice,
+  };
+}
+
+async function estimateSubject(db: Db, row: SaleRow): Promise<Subject | null> {
+  const estimate = (await db.estimate.findUnique({
+    where: { id: row.sourceId },
+    select: {
+      number: true,
+      estimateLines: { where: { type: "PART" }, select: { id: true, partId: true, description: true, unitPrice: true } },
+      deal: {
+        select: {
+          customer: { select: { name: true, phone: true, email: true } },
+          repairOrders: { where: { status: { not: "CANCELLED" } }, select: { roNumber: true }, orderBy: { createdAt: "desc" }, take: 1 },
+        },
+      },
+    },
+  })) as {
+    number: string | null;
+    estimateLines: Array<{ id: string; partId: string | null; description: string; unitPrice: number }>;
+    deal: { customer: { name: string; phone: string; email: string } | null; repairOrders: Array<{ roNumber: string | null }> };
+  } | null;
+  if (!estimate) return null;
+  const ro = estimate.deal.repairOrders[0];
+  const title = [ro ? `Заказ-наряд ${ro.roNumber ?? ""}`.trim() : null, `${ro ? "смета" : "Смета"} ${estimate.number ?? ""}`.trim()];
+  return {
+    title: `${title.filter(Boolean).join(", ")} с сайта`,
+    buyer: estimate.deal.customer,
+    notes: null,
+    extra: () => [],
+    nameOf: (partId) => estimate.estimateLines.find((l) => l.partId === partId)?.description ?? "деталь",
+    priceOf: (h) => estimate.estimateLines.find((l) => l.id === h.sourceId)?.unitPrice,
+  };
 }
 
 async function createSale(ctx: Ctx, row: SaleRow): Promise<BazonSale | null> {
   // Запрос уже уходил: сделка могла создаться, хотя ответа мы не видели.
   if (row.sentAt) {
-    const found = await findBySource(ctx.api, SALE_SOURCE, row.orderId, row.sentAt);
+    const found = await findBySource(ctx.api, SALE_SOURCE, sourceKey(row), row.sentAt);
     if (found.length > 1) throw new NeedsHuman(`В Bazon несколько сделок по этому заказу: ${found.map((s) => s.number ?? s.id).join(", ")}. Оставьте одну`);
     if (found.length) return found[0];
     if (ctx.now().getTime() - row.sentAt.getTime() < SETTLE_MS) throw new TryLater(SETTLE_MS);
   }
-  const order = (await ctx.db.partShipment.findUnique({
-    where: { id: row.orderId },
-    select: {
-      status: true,
-      contactName: true,
-      contactPhone: true,
-      contactEmail: true,
-      notes: true,
-      items: { select: { partId: true, quantity: true, part: { select: { name: true } } } },
-    },
-  })) as OrderRow | null;
-  const holds = (await ctx.db.partHold.findMany({
-    where: { sourceType: "ORDER", sourceId: row.orderId, status: { in: [...OPEN_HOLD_STATUSES] } },
-    select: { partId: true, qty: true },
-    orderBy: { partId: "asc" },
-  })) as Array<{ partId: string; qty: number }>;
+  const subject = await (row.sourceType === "ORDER" ? orderSubject : estimateSubject)(ctx.db, row);
+  const holds = await openHolds(ctx.db, row.id);
   const ids = await productIds(ctx.db, ctx.connectionId, holds.map((h) => h.partId));
   const wanted = holds.filter((h) => ids.has(h.partId));
-  if (!order || order.status === "CANCELLED" || !wanted.length) {
+  if (!subject || !wanted.length) {
     await patch(ctx, row, { status: "DONE", message: null });
     return null;
   }
 
-  const nameOf = new Map(order.items.map((i) => [i.partId, i.part.name]));
   const products = new Map(
     parseProductsPage(
-      await ctx.api.get("/getProducts", { ids: wanted.map((h) => ids.get(h.partId) as number), limit: 100 }),
+      await ctx.api.get("/getProducts", { ids: [...new Set(wanted.map((h) => ids.get(h.partId) as number))], limit: 100 }),
     ).products.map((p) => [p.id, p]),
   );
   const lines: SaleLine[] = [];
   const short: string[] = [];
+  const waiting: string[] = [];
+  /** Цены, которые отличаются от Bazon, — словами. */
+  const agreed: string[] = [];
   for (const h of wanted) {
     const product = products.get(ids.get(h.partId) as number);
     const part = product ? allocate(product.id, h.qty, product.byStorages, ctx.settings.storageIds) : null;
-    if (part) lines.push(...part);
-    else short.push(`${nameOf.get(h.partId) ?? "деталь"} (нужно ${h.qty}, свободно ${product ? freeStock(product.byStorages, ctx.settings.storageIds) : 0})`);
+    if (!product || !part) {
+      waiting.push(h.id);
+      short.push(`${subject.nameOf(h.partId)} (нужно ${h.qty}, свободно ${product ? freeStock(product.byStorages, ctx.settings.storageIds) : 0})`);
+      continue;
+    }
+    // Та же деталь может стоять в смете второй строкой: взятое больше не свободно.
+    for (const l of part) {
+      const storage = product.byStorages.find((b) => b.storageId === l.storage_id);
+      if (storage) storage.reserved += l.amount;
+    }
+    const price = subject.priceOf(h);
+    if (price !== undefined && price !== product.price) agreed.push(`${subject.nameOf(h.partId)} — ${formatPrice(price)}`);
+    lines.push(...part.map((l) => (price !== undefined && price !== product.price ? { ...l, cost: price } : l)));
   }
-  if (short.length) throw new NeedsHuman(`В Bazon не хватает: ${short.join("; ")}`);
+  if (short.length) {
+    if (row.sourceType === "ORDER") throw new NeedsHuman(`В Bazon не хватает: ${short.join("; ")}`);
+    const message = `Ждём поступления в Bazon: ${short.join("; ")}`.slice(0, 1000);
+    if (!lines.length) throw new TryLater(RESTOCK_MS, message);
+    // Что есть — в сделку сейчас, остальное — в свою, когда приедет.
+    await ctx.db.$transaction(async (tx: Db) => {
+      await lockSource(tx, row);
+      await openSale(tx, {
+        connectionId: row.connectionId,
+        sourceType: row.sourceType,
+        sourceId: row.sourceId,
+        sourceNumber: row.sourceNumber,
+        holdIds: waiting,
+        nextAttemptAt: new Date(ctx.now().getTime() + RESTOCK_MS),
+        message,
+      });
+    });
+  }
 
-  const contractorId = await ensureContractor(ctx.api, { name: order.contactName, phone: order.contactPhone, email: order.contactEmail });
-  const own = order.items.filter((i) => !ids.has(i.partId)).map((i) => `${i.part.name} × ${i.quantity}`);
+  const contractorId = subject.buyer ? await ensureContractor(ctx.api, subject.buyer) : null;
+  const own = subject.extra(new Set(ids.keys()));
   const comment = [
-    `Заказ ${row.orderNumber ?? ""} с сайта`.replace("  ", " "),
-    contractorId ? null : `Покупатель: ${order.contactName}, ${order.contactPhone}`,
-    order.notes ? `Комментарий: ${order.notes}` : null,
+    subject.title,
+    subject.buyer && !contractorId ? `Покупатель: ${subject.buyer.name}, ${subject.buyer.phone}` : null,
+    subject.notes ? `Комментарий: ${subject.notes}` : null,
     own.length ? `Ещё в заказе, не из Bazon: ${own.join("; ")}` : null,
   ]
     .filter(Boolean)
-    .join(". ")
-    .slice(0, 1000);
+    .join(". ");
 
   // Отметка ДО запроса: упади мы сразу после него, повтор начнётся с поиска.
   // Условие — чтобы второй процесс (сайт обновляется) не отправил то же самое.
@@ -472,18 +598,27 @@ async function createSale(ctx: Ctx, row: SaleRow): Promise<BazonSale | null> {
     data: { sentAt: ctx.now(), attempts: row.attempts + 1 },
   });
   if (!claimed.count) throw new TryLater(SETTLE_MS);
-  let body: { document?: unknown };
-  try {
-    body = (await ctx.api.post("/saleCreate", {
+  const create = async (items: SaleLine[], text: string): Promise<{ document?: unknown }> =>
+    (await ctx.api.post("/saleCreate", {
       ...(contractorId ? { contractor_id: contractorId } : {}),
-      storage_id: lines[0].storage_id,
+      storage_id: items[0].storage_id,
       source: SALE_SOURCE,
-      source_id: row.orderId,
-      comment,
+      source_id: sourceKey(row),
+      comment: text.slice(0, 1000),
       // Резерв — отдельным вызовом: там можно задать срок.
       reserve: false,
-      items: lines,
-    })) as typeof body;
+      items,
+    })) as { document?: unknown };
+  let body: { document?: unknown };
+  try {
+    body = await create(lines, comment).catch((err: unknown) => {
+      // Права на свою цену может не быть. Тогда — по цене Bazon, а нашу пишем словами.
+      if (!(isRefusal(err) && err.kind === "FORBIDDEN" && lines.some((l) => l.cost !== undefined))) throw err;
+      return create(
+        lines.map((l) => ({ product_id: l.product_id, amount: l.amount, storage_id: l.storage_id })),
+        `Цена для клиента: ${[...new Set(agreed)].join("; ")}. ${comment}`,
+      );
+    });
   } catch (err) {
     // Отказ по правилам — сделки точно нет. Обрыв — неизвестно, ищем в следующий раз.
     if (isRefusal(err)) {
@@ -503,15 +638,14 @@ const reserveTill = (now: Date, ms: number): string => `${bazonTime(new Date(now
 /** Сделка пропала: Bazon деталь не держит, держим мы. */
 async function saleVanished(ctx: Ctx, row: SaleRow): Promise<void> {
   await ctx.db.$transaction(async (tx: Db) => {
-    await setExternallyReserved(tx, row.orderId, new Map());
+    await setExternallyReserved(tx, row.id, new Map());
     await tx.externalSale.update({ where: { id: row.id }, data: { status: "ATTENTION", message: "Сделка больше не видна в Bazon", nextAttemptAt: null } });
   });
 }
 
 async function pushOrder(ctx: Ctx, row: SaleRow): Promise<void> {
-  const order = (await ctx.db.partShipment.findUnique({ where: { id: row.orderId }, select: { status: true } })) as { status: string } | null;
-  // Заказа уже нет — резервировать под него нечего.
-  if (!order || order.status === "CANCELLED") return cancelSale(ctx, row);
+  // Заказа уже нет, детали сметы сняты — резервировать нечего.
+  if (!(await saleWanted(ctx.db, row))) return cancelSale(ctx, row);
   const created = row.externalId ? await getSale(ctx.api, row.externalId) : await createSale(ctx, row);
   if (!created) {
     if (row.externalId) await saleVanished(ctx, row);
@@ -534,7 +668,7 @@ async function pushOrder(ctx: Ctx, row: SaleRow): Promise<void> {
 // ── Шаг воркера ──────────────────────────────────────────────────────────────
 
 const ROW = {
-  id: true, connectionId: true, orderId: true, orderNumber: true, status: true, cancelRequested: true,
+  id: true, connectionId: true, sourceType: true, sourceId: true, sourceNumber: true, status: true, cancelRequested: true,
   externalId: true, sentAt: true, reservedAt: true, attempts: true,
 };
 
@@ -548,14 +682,20 @@ async function runRow(ctx: Ctx, row: SaleRow): Promise<void> {
     if (isFatal(err)) throw err;
     if (err instanceof NeedsHuman || isRefusal(err)) {
       const message = err instanceof NeedsHuman ? err.message : explainRefusal(err, "Не удалось прочитать данные Bazon");
-      await patch(ctx, row, { status: "ATTENTION", cancelRequested: false, message: message.slice(0, 1000), nextAttemptAt: null });
+      await patch(ctx, row, {
+        status: "ATTENTION",
+        // Об отмене могли попросить, пока мы ждали ответа: чужую просьбу не стираем.
+        ...(row.cancelRequested ? { cancelRequested: false } : {}),
+        message: message.slice(0, 1000),
+        nextAttemptAt: null,
+      });
       return;
     }
     const delay = err instanceof TryLater ? err.delayMs : backoff(row.attempts);
     await patch(ctx, row, {
       attempts: row.attempts + 1,
       nextAttemptAt: new Date(ctx.now().getTime() + delay),
-      message: err instanceof TryLater ? "Проверяем, создалась ли сделка в Bazon" : "Bazon не ответил — повторим сами",
+      message: err instanceof TryLater ? err.message.slice(0, 1000) : "Bazon не ответил — повторим сами",
     });
     if (!(err instanceof TryLater)) {
       console.warn("bazon.sale.retry", { code: err instanceof BazonError ? err.publicCode : err instanceof Error ? err.name : "Error", attempts: row.attempts + 1 });

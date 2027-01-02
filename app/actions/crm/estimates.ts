@@ -8,7 +8,9 @@ import { nextEstimateNumber, dispatchFulfillment, recomputeEstimateTotals } from
 import {
   releaseEstimateParts,
   holdEstimateParts,
+  lockStockOwner,
 } from "@/lib/stock/holds";
+import { queueEstimateSale } from "@/lib/integrations/bazon/sale-queue";
 import { SITE_URL } from "@/lib/site-url";
 
 interface EstimateMutationResult {
@@ -208,7 +210,7 @@ export async function sendEstimate(estimateId: string): Promise<EstimateMutation
 
   const estimateNumber = emailPayload.number ?? estimateId.slice(-6).toUpperCase();
   const subject = `Geleoteka — смета №${estimateNumber} на согласование`;
-  const bodyText = `Здравствуйте, ${customer.name}. Смета №${estimateNumber} на сумму ${(emailPayload.total / 100).toLocaleString("ru-RU")} ₽. Открыть: ${viewUrl}`;
+  const bodyText = `Здравствуйте, ${customer.name}. Смета №${estimateNumber} на сумму ${emailPayload.total.toLocaleString("ru-RU")} ₽. Открыть: ${viewUrl}`;
   const messageId = generateOutboundMessageId();
   // Persist FIRST — primary threading anchor: customer replies to estimates
   // most often, and we must capture externalId before Resend accepts.
@@ -291,6 +293,7 @@ export async function approveEstimate(estimateId: string): Promise<EstimateMutat
 
   const now = new Date();
   const raced = await db.$transaction(async (tx) => {
+    await lockStockOwner(tx);
     // Serialize all approvals on this deal so the fulfillment-existence read
     // below can't see a stale (pre-create) value and double-create a
     // RepairOrder/PartShipment under concurrency (audit finding C1).
@@ -343,6 +346,8 @@ export async function approveEstimate(estimateId: string): Promise<EstimateMutat
       hasRepairOrder: (fresh?.repairOrders.length ?? 0) > 0,
       hasPartShipment: (fresh?.partShipments.length ?? 0) > 0,
     });
+    // Детали сметы становятся сделкой в Bazon, если отправка включена.
+    await queueEstimateSale(tx, estimateId);
     return false;
   });
   if (raced) return { error: "Смета уже согласована" };

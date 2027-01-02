@@ -83,7 +83,7 @@ describe.sequential("остаток и брони на живой базе", () 
     expect(await stockOf(part)).toMatchObject({ onHand: 1, available: 1 });
 
     await tx((t) => holds.holdForOrder(t, { orderId: "o2", partId: part, qty: 1 }));
-    expect(await tx((t) => holds.releaseOrder(t, "o2"))).toBe(1);
+    expect(await tx((t) => holds.releaseOrder(t, { orderId: "o2", dealId: "нет" }))).toBe(1);
     expect(await stockOf(part)).toMatchObject({ onHand: 1, available: 1 });
   });
 

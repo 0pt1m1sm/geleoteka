@@ -5,7 +5,8 @@ import { requireRole } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { REPAIR_ORDER_STATUS_LABELS } from "@/lib/utils";
-import { issueApprovedEstimateParts, type IssuedExternally } from "@/lib/stock/holds";
+import { issueApprovedEstimateParts, lockDeals, lockStockOwner, releaseRepair, restoreRepair, type IssuedExternally } from "@/lib/stock/holds";
+import { queueEstimateSale } from "@/lib/integrations/bazon/sale-queue";
 import { parseDatetimeLocalInput } from "@/lib/timezone";
 import { applyReschedule, type ReschedulePort } from "@/lib/scheduling/reschedule";
 import { deleteOrphanImages } from "@/lib/uploads";
@@ -13,7 +14,7 @@ import { deleteOrphanImages } from "@/lib/uploads";
 export async function updateRepairOrderStatus(
   repairOrderId: string,
   newStatus: string
-): Promise<{ writeOffInBazon: string[] }> {
+): Promise<{ bazonHints: string[] }> {
   // Через шов изоляции: арендатор проставляется в данные и в условие.
   const db = await tenantDb();
   const session = await requireRole(["ADMIN", "MANAGER"]);
@@ -34,6 +35,9 @@ export async function updateRepairOrderStatus(
   // Детали с остатком в Bazon: у нас не списаны, списать должен человек там.
   let issued: IssuedExternally[] = [];
   await db.$transaction(async (tx) => {
+    // Раньше самого наряда: в таком же порядке их берёт удаление сделки.
+    await lockStockOwner(tx);
+    if (prior) await lockDeals(tx, [prior.dealId]);
     await tx.repairOrder.update({ where: { id: repairOrderId }, data: updateData });
     if (enteringCompleted && prior) {
       issued = await issueApprovedEstimateParts(tx, {
@@ -42,6 +46,11 @@ export async function updateRepairOrderStatus(
         documentId: repairOrderId,
         actorId: session.id,
       });
+    } else if (prior && newStatus === "CANCELLED") {
+      await releaseRepair(tx, { dealId: prior.dealId, repairOrderId });
+    } else if (prior?.status === "CANCELLED") {
+      const estimateId = await restoreRepair(tx, { dealId: prior.dealId, repairOrderId, actorId: session.id });
+      if (estimateId) await queueEstimateSale(tx, estimateId);
     }
   });
 
@@ -88,12 +97,29 @@ export async function updateRepairOrderStatus(
     }
   }
 
-  if (!issued.length) return { writeOffInBazon: [] };
-  const parts = (await db.part.findMany({
-    where: { id: { in: issued.map((i) => i.partId) } },
-    select: { name: true },
-  })) as Array<{ name: string }>;
-  return { writeOffInBazon: parts.map((p) => p.name) };
+  return { bazonHints: issued.length ? await bazonHints(db, issued) : [] };
+}
+
+/** Что менеджеру осталось сделать в Bazon после закрытия наряда. */
+async function bazonHints(db: Awaited<ReturnType<typeof tenantDb>>, issued: IssuedExternally[]): Promise<string[]> {
+  const [parts, sales] = (await Promise.all([
+    db.part.findMany({ where: { id: { in: issued.map((i) => i.partId) } }, select: { id: true, name: true } }),
+    db.externalSale.findMany({
+      where: { id: { in: issued.flatMap((i) => i.saleId ?? []) } },
+      select: { externalId: true, externalNumber: true },
+    }),
+  ])) as [Array<{ id: string; name: string }>, Array<{ externalId: string | null; externalNumber: string | null }>];
+  const nameOf = new Map(parts.map((p) => [p.id, p.name]));
+  const names = (rows: IssuedExternally[]): string => rows.map((i) => nameOf.get(i.partId) ?? "деталь").join(", ");
+  const numbers = sales.filter((s) => s.externalId).map((s) => `№ ${s.externalNumber ?? s.externalId}`);
+  const byHand = issued.filter((i) => !i.saleId && !i.missing);
+  const missing = issued.filter((i) => i.missing);
+  return [
+    numbers.length ? `Выдайте в Bazon сделку ${numbers.join(", ")}: детали из неё уже установлены.` : "",
+    numbers.length < sales.length ? "Сделка в Bazon по этому наряду ещё создаётся: сами детали не списывайте, выдайте её, когда появится." : "",
+    byHand.length ? `Спишите в Bazon: ${names(byHand)}. До этого деталь на сайте не продаётся.` : "",
+    missing.length ? `В Bazon не было: ${names(missing)}. Когда проведёте приход, сразу спишите, иначе сайт снова выставит деталь на продажу.` : "",
+  ].filter(Boolean);
 }
 
 export async function deleteRepairOrder(repairOrderId: string): Promise<void> {
@@ -110,6 +136,12 @@ export async function deleteRepairOrder(repairOrderId: string): Promise<void> {
   })) as { url: string }[];
 
   await db.$transaction(async (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => {
+    const ro = (await tx.repairOrder.findUnique({ where: { id: repairOrderId }, select: { dealId: true } })) as { dealId: string } | null;
+    if (ro) {
+      await lockStockOwner(tx);
+      await lockDeals(tx, [ro.dealId]);
+      await releaseRepair(tx, { dealId: ro.dealId, repairOrderId });
+    }
     await tx.repairOrder.delete({ where: { id: repairOrderId } });
     if (photos.length > 0) {
       await deleteOrphanImages(photos.map((p) => p.url), tx);

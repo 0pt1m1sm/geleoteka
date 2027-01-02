@@ -319,7 +319,7 @@ export async function setBazonSales(_prev: BazonActionState | null, formData: Fo
   revalidatePath(PAGE);
   return {
     error: null,
-    message: enabled ? "Новые заказы с сайта будут становиться сделками в Bazon" : "Новые заказы в Bazon больше не отправляются. Уже созданные сделки сайт доведёт до конца",
+    message: enabled ? "Новые заказы и согласованные сметы будут становиться сделками в Bazon" : "Новые заказы и сметы в Bazon больше не отправляются. Уже созданные сделки сайт доведёт до конца",
   };
 }
 

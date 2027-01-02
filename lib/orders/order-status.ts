@@ -40,7 +40,7 @@ export async function changeOrderStatus(
     // Каждая бронь отдаётся один раз, повтор безопасен.
     await dispatchOrder(tx, { orderId, dealId: prior.dealId, actorId: input.actorId });
   }
-  if (prior && to === "CANCELLED") await releaseOrder(tx, orderId);
+  if (prior && to === "CANCELLED") await releaseOrder(tx, { orderId, dealId: prior.dealId });
 
   await tx.partShipment.update({ where: { id: orderId }, data: { status: to } });
   if (prior?.userId) {

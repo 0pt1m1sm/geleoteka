@@ -282,7 +282,7 @@ export function BazonSalesToggle({ enabled, canEnable }: { enabled: boolean; can
       <input type="hidden" name="enabled" value={enabled ? "0" : "1"} />
       <Result state={state} />
       <Button type="submit" variant={enabled ? "outline" : "primary"} isLoading={pending} disabled={pending || (!enabled && !canEnable)}>
-        {enabled ? "Не отправлять новые заказы" : "Отправлять заказы в Bazon"}
+        {enabled ? "Не отправлять новые заказы и наряды" : "Отправлять заказы и наряды в Bazon"}
       </Button>
       {!enabled && !canEnable ? <p className="text-xs text-[var(--foreground-muted)]">Станет доступно после успешной пробной сделки.</p> : null}
     </form>

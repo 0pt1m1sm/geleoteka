@@ -11,6 +11,7 @@ import {
   formatDateTime,
   formatPrice,
 } from "@/lib/utils";
+import { EstimateSales } from "@/components/admin/EstimateSales";
 import { StatusChanger } from "@/components/admin/StatusChanger";
 import { WorkPhotosManager } from "@/components/admin/WorkPhotosManager";
 import { RepairOrderDetailsForm } from "@/components/admin/RepairOrderDetailsForm";
@@ -169,6 +170,8 @@ export default async function AdminRepairOrderDetailPage({ params }: Props) {
               Открыть сделку →
             </Link>
           </div>
+
+          <EstimateSales where={{ dealId: ro.dealId }} />
 
           <details open className="card group">
             <summary className="cursor-pointer list-none flex items-center justify-between gap-3 select-none">

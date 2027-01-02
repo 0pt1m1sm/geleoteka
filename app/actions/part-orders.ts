@@ -163,7 +163,7 @@ export async function createPartOrder(input: OrderInput): Promise<OrderResult> {
         });
       }
 
-      await queueSale(tx, { id: created.id, number: orderNumber, partIds: orderItems.map((i) => i.partId) });
+      await queueSale(tx, { id: created.id, number: orderNumber });
 
       const customer = (await tx.user.findUnique({
         where: { id: guestResult.userId },

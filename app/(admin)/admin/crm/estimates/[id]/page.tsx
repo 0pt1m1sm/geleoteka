@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { EstimateSales } from "@/components/admin/EstimateSales";
 import { getSession } from "@/lib/auth";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { Card, PageHeader } from "@/components/ui";
@@ -273,6 +274,8 @@ export default async function EstimateDetailPage({ params }: Props) {
               </div>
             )}
           </Card>
+
+          <EstimateSales where={{ id: estimate.id }} />
 
           {estimate.declineReason ? (
             <Card>

@@ -1522,6 +1522,8 @@ model PartHold {
   /// Сколько из qty уже держит резервом Bazon: его остаток приходит за вычетом
   /// резервов, и эту часть синхронизация прибавляет обратно.
   externalQty  Int            @default(0)
+  /// Сделка Bazon, в которую входит деталь (ExternalSale.id).
+  saleId       String?
   status       PartHoldStatus @default(HELD)
   sourceType   PartHoldSource
   sourceId     String
@@ -1540,6 +1542,7 @@ model PartHold {
   @@index([partId, status])
   @@index([status])
   @@index([documentType, documentId])
+  @@index([saleId])
   @@index([tenantId])
 }
 
@@ -3139,8 +3142,11 @@ model ExternalLink {
   @@index([tenantId])
 }
 
-/// Что синхронизация не смогла применить сама и показывает человеку.
-/// Одна строка на (вид, внешний id): повтор увеличивает счётчик.
+enum ExternalSaleSource {
+  ORDER
+  ESTIMATE
+}
+
 enum ExternalSaleStatus {
   QUEUED // ещё не создана или неизвестно, создалась ли
   OPEN // есть в Bazon, следим за состоянием
@@ -3149,15 +3155,17 @@ enum ExternalSaleStatus {
   CANCELED
 }
 
-/// Сделка в Bazon по заказу с сайта (lib/integrations/bazon/sales.ts).
-/// Заказ — простым id без связи: заказ могут удалить, а сделку в Bazon после
+/// Сделка в Bazon по заказу с сайта или заказ-наряду (lib/integrations/bazon/sales.ts).
+/// Источник — простым id без связи: его могут удалить, а сделку в Bazon после
 /// этого ещё надо отменить.
 model ExternalSale {
   tenantId        String
   id              String             @id @default(cuid())
   connectionId    String
-  orderId         String
-  orderNumber     String?
+  sourceType      ExternalSaleSource @default(ORDER)
+  /// Заказ запчастей или согласованная смета. У сметы сделок может быть несколько.
+  sourceId        String             @map("orderId")
+  sourceNumber    String?            @map("orderNumber")
   status          ExternalSaleStatus @default(QUEUED)
   cancelRequested Boolean            @default(false)
   externalId      String?
@@ -3176,12 +3184,13 @@ model ExternalSale {
 
   connection IntegrationConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
 
-  @@unique([connectionId, orderId])
   @@index([connectionId, status])
-  @@index([orderId])
+  @@index([sourceId], map: "ExternalSale_orderId_idx")
   @@index([tenantId])
 }
 
+/// Что синхронизация не смогла применить сама и показывает человеку.
+/// Одна строка на (вид, внешний id): повтор увеличивает счётчик.
 model IntegrationIssue {
   tenantId     String
   id           String                 @id @default(cuid())

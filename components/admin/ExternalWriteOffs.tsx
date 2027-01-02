@@ -42,7 +42,7 @@ export async function ExternalWriteOffs({ canConfirm }: { canConfirm: boolean })
                 </div>
               </div>
               {p.sale !== null ? (
-                <span className="text-xs text-[var(--foreground-muted)]">Выдайте сделку {p.sale ? `№ ${p.sale}` : ""} в Bazon</span>
+                <span className="text-xs text-[var(--foreground-muted)]">{p.sale ? `Выдайте сделку № ${p.sale} в Bazon` : "Сделка в Bazon создаётся — сами не списывайте"}</span>
               ) : canConfirm ? (
                 <form action={confirmBazonWriteOff}>
                   <input type="hidden" name="holdId" value={p.id} />

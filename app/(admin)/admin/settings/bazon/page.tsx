@@ -97,7 +97,7 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
       <PageHeader
         eyebrow="Настройки · Интеграции"
         title="Bazon"
-        description="Каталог, цены и остатки запчастей берутся из Bazon. Заказы с сайта можно отправлять туда сделками; детали из заказ-нарядов менеджер пока списывает в Bazon сам."
+        description="Каталог, цены и остатки запчастей берутся из Bazon. Заказы с сайта и детали заказ-нарядов можно отправлять туда сделками."
         backHref="/admin/settings/integrations"
         backLabel="Интеграции"
       />
@@ -187,16 +187,20 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
         {mode === "READ_APPLY" || openSales ? (
           <Card>
             <CardHeader>
-              <CardTitle>4. Заказы с сайта — сделками</CardTitle>
+              <CardTitle>4. Заказы и наряды — сделками</CardTitle>
               <CardDescription>
-                {conn?.salesEnabled ? "Включено: новый заказ сразу становится сделкой с резервом." : "Выключено: заказы менеджер переносит в Bazon сам."}
+                {conn?.salesEnabled ? "Включено: новый заказ и согласованная смета сразу становятся сделкой с резервом." : "Выключено: заказы и детали нарядов менеджер проводит в Bazon сам."}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5 text-sm">
               <ol className="list-decimal pl-5 space-y-1">
                 <li>заказ на сайте создаёт в Bazon сделку с покупателем и резервом на 30 дней;</li>
                 <li>оплату и выдачу менеджер проводит в Bazon, сайт сам меняет статус заказа;</li>
-                <li>отмена на сайте отменяет сделку, отмена сделки в Bazon — заказ.</li>
+                <li>отмена на сайте отменяет сделку, отмена сделки в Bazon — заказ;</li>
+                <li>
+                  согласованная смета создаёт сделку с деталями из Bazon по ценам сметы. Чего ещё нет в наличии, уйдёт отдельной сделкой после
+                  поступления. Детали установлены — выдайте сделку в Bazon.
+                </li>
               </ol>
               {openSales ? (
                 <p>
@@ -228,11 +232,11 @@ export default async function BazonIntegrationPage(): Promise<React.ReactElement
             </p>
             <ol className="list-decimal pl-5 space-y-1">
               <li>заказ на сайте или строка сметы бронирует деталь;</li>
-              <li>заказ без сделки отправлен или наряд закрыт — деталь попадает в список «Нужно списать в Bazon»;</li>
+              <li>заказ отправлен или наряд закрыт, а сделки в Bazon нет — деталь попадает в список «Нужно списать в Bazon»;</li>
               <li>вы проводите продажу в Bazon — сайт видит новый остаток и убирает деталь из списка.</li>
             </ol>
             <p className="text-[var(--foreground-muted)]">
-              Продажу в Bazon можно провести и до закрытия наряда. Отмена заказа снимает бронь. Цену, остаток и показ на витрине меняют в
+              Продажу в Bazon можно провести и до закрытия наряда. Отмена заказа или наряда снимает бронь. Цену, остаток и показ на витрине меняют в
               Bazon — на сайте эти поля заблокированы.
             </p>
           </CardContent>
