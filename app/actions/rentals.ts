@@ -33,7 +33,10 @@ interface VehicleFormData {
 function parseCarFormData(formData: FormData): VehicleFormData {
   const model = (formData.get("model") as string)?.trim();
   const year = parseInt(formData.get("year") as string);
-  const dailyRate = parseInt(formData.get("dailyRate") as string);
+  // Vehicle.dailyRate is an Int (whole rubles): Number()+Number.isInteger()
+  // below rejects a fractional or negative string instead of parseInt()
+  // silently truncating it (e.g. "-500" would pass the old isNaN() check).
+  const dailyRate = Number((formData.get("dailyRate") as string)?.trim());
   const description = (formData.get("description") as string)?.trim() || null;
   const color = (formData.get("color") as string)?.trim() || null;
   const plate = (formData.get("plate") as string)?.trim().toUpperCase() || null;
@@ -60,7 +63,7 @@ export async function createRentalCar(
   const { urls: photoUrls, error: photoErr } = parsePhotosFromForm(formData.get("photos"));
   if (photoErr) return { error: photoErr };
 
-  if (!data.model || isNaN(data.year) || isNaN(data.dailyRate)) {
+  if (!data.model || isNaN(data.year) || !Number.isInteger(data.dailyRate) || data.dailyRate <= 0) {
     return { error: "Модель, год и стоимость обязательны" };
   }
 
@@ -89,7 +92,7 @@ export async function updateRentalCar(
   const { urls: photoUrls, error: photoErr } = parsePhotosFromForm(formData.get("photos"));
   if (photoErr) return { error: photoErr };
 
-  if (!data.model || isNaN(data.year) || isNaN(data.dailyRate)) {
+  if (!data.model || isNaN(data.year) || !Number.isInteger(data.dailyRate) || data.dailyRate <= 0) {
     return { error: "Модель, год и стоимость обязательны" };
   }
 
