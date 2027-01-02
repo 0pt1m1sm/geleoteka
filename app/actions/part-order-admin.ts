@@ -21,5 +21,5 @@ export async function updatePartOrderStatus(orderId: string, newStatus: string):
 export async function retryBazonSale(formData: FormData): Promise<void> {
   await requirePermission("parts.manage");
   await retrySale(await tenantDb(), String(formData.get("saleId") ?? ""));
-  revalidatePath("/admin/orders");
+  revalidatePath("/admin", "layout");
 }

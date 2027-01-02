@@ -221,13 +221,13 @@ async function order(items: Array<[number, number]>, phone = "+79110000001"): Pr
       },
     });
     for (const p of parts) await holds.holdForOrder(t, { orderId: o.id, partId: p.partId, qty: p.quantity });
-    await queue.queueSale(t, { id: o.id, number: o.orderNumber, partIds: parts.map((p) => p.partId) });
+    await queue.queueSale(t, { id: o.id, number: o.orderNumber });
     return o.id as string;
   });
 }
 const setStatus = (orderId: string, to: "SHIPPED" | "COMPLETED" | "CANCELLED") => tx((t) => orders.changeOrderStatus(t, { orderId, to }));
 const statusOf = async (orderId: string) => (await db.partShipment.findUnique({ where: { id: orderId } })).status;
-const row = (orderId: string) => db.externalSale.findFirst({ where: { orderId } });
+const row = (orderId: string) => db.externalSale.findFirst({ where: { sourceId: orderId } });
 
 let nextProduct = 0;
 /** Новый товар в Bazon, уже приехавший на сайт. */
@@ -329,7 +329,7 @@ describe.sequential("заказ с сайта ↔ сделка Bazon", () => {
     await work();
     expect(fake.saleOf(id)).toHaveLength(1);
     expect((await row(id)).externalId).toBeNull();
-    await db.externalSale.updateMany({ where: { orderId: id }, data: { nextAttemptAt: null } });
+    await db.externalSale.updateMany({ where: { sourceId: id }, data: { nextAttemptAt: null } });
     await work();
     expect(fake.saleOf(id)).toHaveLength(1);
     expect(fake.saleOf(id)[0].state).toBe("reserve");
@@ -341,7 +341,7 @@ describe.sequential("заказ с сайта ↔ сделка Bazon", () => {
     const id = await order([[p, 1]]);
     fake.faults.set("/saleCreate", "unreachable");
     await work();
-    await db.externalSale.updateMany({ where: { orderId: id }, data: { nextAttemptAt: null } });
+    await db.externalSale.updateMany({ where: { sourceId: id }, data: { nextAttemptAt: null } });
     await work();
     expect(fake.saleOf(id)).toHaveLength(0);
     clockOffset += 5 * 60_000;
@@ -665,12 +665,417 @@ describe.sequential("заказ с сайта ↔ сделка Bazon", () => {
   it("в очередь попадает только заказ с товаром Bazon и только когда отправка включена", async () => {
     const p = await product(5);
     const own = (await db.part.create({ data: { slug: "own-1", article: "OWN1", sku: "OWN1", name: "Своя", price: 1, onHand: 1 } })).id;
-    expect(await tx((t) => queue.queueSale(t, { id: "x1", number: null, partIds: [own] }))).toBe(false);
+    await tx((t) => holds.holdForOrder(t, { orderId: "x1", partId: own, qty: 1 }));
+    expect(await tx((t) => queue.queueSale(t, { id: "x1", number: null }))).toBe(false);
     await db.integrationConnection.update({ where: { id: connectionId }, data: { salesEnabled: false } });
-    expect(await tx((t) => queue.queueSale(t, { id: "x2", number: null, partIds: [] }))).toBe(false);
+    expect(await tx((t) => queue.queueSale(t, { id: "x2", number: null }))).toBe(false);
     const id = await order([[p, 1]]);
     expect(await row(id)).toBeNull();
     await db.integrationConnection.update({ where: { id: connectionId }, data: { salesEnabled: true } });
+  }, 30_000);
+
+  // ── Заказ-наряд ────────────────────────────────────────────────────────────
+
+  /** Согласованная смета с нарядом — теми же вызовами, что approveEstimate. */
+  async function repair(items: Array<[number, number, number?]>, phone = "+79110000010") {
+    const no = ++seq;
+    const customer = await db.user.upsert({ where: { phone }, update: {}, create: { email: `c${no}@mail.ru`, phone, name: "Владелец" } }).catch(() =>
+      db.user.findFirst({ where: { phone } }),
+    );
+    const deal = await db.deal.create({ data: { customerUserId: customer.id, channel: "SERVICE" } });
+    const ro = await db.repairOrder.create({ data: { dealId: deal.id, userId: customer.id, dateTime: new Date(), roNumber: `RO-T${no}` } });
+    const lines = await Promise.all(
+      items.map(async ([id, qty, price = 1000], i) => ({ sortOrder: i, type: "PART", description: `Строка ${id}`, qty, unitPrice: price, total: qty * price, partId: await partId(id) })),
+    );
+    const est = await db.estimate.create({
+      data: { dealId: deal.id, number: `EST-T${no}`, stage: "APPROVED", approvedAt: new Date(), estimateLines: { create: lines } },
+    });
+    await tx(async (t) => {
+      await holds.lockStockOwner(t);
+      await holds.holdEstimateParts(t, est.id);
+      await queue.queueEstimateSale(t, est.id);
+    });
+    return { dealId: deal.id as string, roId: ro.id as string, estId: est.id as string, roNumber: ro.roNumber as string, number: est.number as string };
+  }
+  type Repair = Awaited<ReturnType<typeof repair>>;
+  const rowsOf = (r: Repair) => db.externalSale.findMany({ where: { sourceType: "ESTIMATE", sourceId: r.estId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+  const dealsOf = async (r: Repair): Promise<FakeSale[]> => {
+    const ids = new Set((await rowsOf(r)).map((x: any) => x.id));
+    return fake.sales.filter((s) => ids.has(s.source_id));
+  };
+  const closeRepair = (r: Repair) =>
+    tx((t) => holds.issueApprovedEstimateParts(t, { dealId: r.dealId, documentType: "RepairOrder", documentId: r.roId }));
+  const cancelRepair = async (r: Repair) => {
+    await db.repairOrder.update({ where: { id: r.roId }, data: { status: "CANCELLED" } });
+    await tx((t) => holds.releaseRepair(t, { dealId: r.dealId, repairOrderId: r.roId }));
+  };
+  const reopenRepair = async (r: Repair) => {
+    await db.repairOrder.update({ where: { id: r.roId }, data: { status: "IN_PROGRESS" } });
+    await tx(async (t) => {
+      const estimateId = await holds.restoreRepair(t, { dealId: r.dealId, repairOrderId: r.roId });
+      if (estimateId) await queue.queueEstimateSale(t, estimateId);
+    });
+  };
+  const pendingOf = async (productId: number) => {
+    const id = await partId(productId);
+    return (await holds.listPendingWriteOffs(db)).filter((h) => h.partId === id);
+  };
+
+  it("наряд: согласованная смета — сделка с резервом по цене сметы; выдали сделку — списывать нечего", async () => {
+    const [a, b] = [await product(5), await product(5)];
+    const r = await repair([[a, 2], [b, 1, 1500]]);
+    await work();
+    const [s] = await dealsOf(r);
+    expect(s.state).toBe("reserve");
+    expect(s.comment).toContain(r.roNumber);
+    expect(s.comment).toContain(r.number);
+    expect(s.contractor_id).toBeDefined();
+    // Цену передаём, только когда она отличается от цены Bazon.
+    expect(s.items.map((i: any) => [i.product_id, i.cost])).toEqual(expect.arrayContaining([[a, undefined], [b, 1500]]));
+    await pass();
+    expect(await stock(a)).toMatchObject({ onHand: 5, available: 3 });
+    const issued = await closeRepair(r);
+    expect(issued.every((i) => i.saleId)).toBe(true);
+    expect(await pendingOf(a)).toMatchObject([{ sale: s.number }]);
+    fake.issue(s);
+    await work();
+    expect(await pendingOf(a)).toEqual([]);
+    for (let i = 0; i < 2; i++) {
+      expect(await stock(a)).toMatchObject({ onHand: 3, available: 3 });
+      await pass();
+    }
+    expect(await rowsOf(r)).toMatchObject([{ status: "DONE", message: null }]);
+  }, 30_000);
+
+  it("наряд: сделку выдали до закрытия наряда — закрытие ничего не списывает второй раз", async () => {
+    const p = await product(4);
+    const r = await repair([[p, 1]]);
+    await work();
+    fake.issue((await dealsOf(r))[0]);
+    await work();
+    expect(await stock(p)).toMatchObject({ onHand: 3, available: 3 });
+    expect(await closeRepair(r)).toEqual([]);
+    await pass();
+    expect(await stock(p)).toMatchObject({ onHand: 3, available: 3 });
+    expect(await pendingOf(p)).toEqual([]);
+  }, 30_000);
+
+  it("наряд: что есть — в сделку сразу, остальное — отдельной сделкой, когда приедет", async () => {
+    const [here, coming] = [await product(2), await product(0)];
+    const r = await repair([[here, 1], [coming, 1]]);
+    await work();
+    expect((await dealsOf(r)).map((s) => [s.state, s.items.map((i) => i.product_id)])).toEqual([["reserve", [here]]]);
+    const waiting = (await rowsOf(r)).find((x: any) => !x.externalId);
+    expect(waiting).toMatchObject({ status: "QUEUED" });
+    expect(waiting.message).toContain(`Строка ${coming}`);
+    clockOffset += 31 * 60_000;
+    await work();
+    expect(await dealsOf(r)).toHaveLength(1);
+    fake.products.get(coming)!.amount = 1;
+    await pass();
+    // Приехавшую деталь уже ждут: на витрину она не попадает.
+    expect(await stock(coming)).toMatchObject({ onHand: 1, available: 0 });
+    fake.posts = [];
+    await work();
+    expect(fake.posts).toEqual([]); // ещё не срок
+    clockOffset += 31 * 60_000;
+    await work();
+    const deals = await dealsOf(r);
+    expect(deals.map((s) => s.state)).toEqual(["reserve", "reserve"]);
+    await pass();
+    expect(await stock(coming)).toMatchObject({ onHand: 1, available: 0 });
+    for (const s of deals) fake.issue(s);
+    await work();
+    await closeRepair(r);
+    await pass();
+    expect(await stock(coming)).toMatchObject({ onHand: 0, available: 0 });
+    expect(await pendingOf(coming)).toEqual([]);
+  }, 30_000);
+
+  it("наряд: деталь привезли мимо Bazon и наряд закрыли — сделка не создаётся, никто не ждёт", async () => {
+    const p = await product(0);
+    const r = await repair([[p, 1]]);
+    await work();
+    await closeRepair(r);
+    clockOffset += 31 * 60_000;
+    fake.posts = [];
+    await work();
+    expect(fake.posts).toEqual([]);
+    expect(await rowsOf(r)).toMatchObject([{ status: "CANCELED", externalId: null }]);
+    expect(await pendingOf(p)).toEqual([]);
+  }, 30_000);
+
+  it("наряд: обрыв при создании не даёт второй сделки, даже когда часть деталей ждёт поступления", async () => {
+    const [here, coming] = [await product(2), await product(0)];
+    const r = await repair([[here, 1], [coming, 1]]);
+    fake.faults.set("/saleCreate", "lost");
+    await work();
+    clockOffset += 5 * 60_000;
+    await work();
+    expect((await dealsOf(r)).map((s) => s.state)).toEqual(["reserve"]);
+    expect(await rowsOf(r)).toHaveLength(2);
+    expect(fake.products.get(here)!.reserved).toBe(1);
+  }, 30_000);
+
+  it("наряд: одна деталь двумя строками — обе в сделке, каждая по своей цене; на вторую не хватает — ждёт", async () => {
+    const [p, one] = [await product(3), await product(1)];
+    const r = await repair([[p, 1, 900], [p, 1, 800]]);
+    await work();
+    const [s] = await dealsOf(r);
+    expect(s.items.map((i: any) => i.cost).sort()).toEqual([800, 900]);
+    await pass();
+    expect(await stock(p)).toMatchObject({ onHand: 3, available: 1 });
+    expect(await rowsOf(r)).toMatchObject([{ status: "OPEN", message: null }]);
+    fake.issue(s);
+    await work();
+    await pass();
+    expect(await stock(p)).toMatchObject({ onHand: 1, available: 1 });
+
+    const short = await repair([[one, 1], [one, 1]]);
+    await work();
+    expect((await dealsOf(short)).map((d) => d.state)).toEqual(["reserve"]);
+    expect(await rowsOf(short)).toHaveLength(2);
+  }, 30_000);
+
+  it("наряд отменили: сделка отменяется, деталь свободна; вернули — новая сделка", async () => {
+    const p = await product(2);
+    const r = await repair([[p, 1]]);
+    await work();
+    await cancelRepair(r);
+    await pass();
+    expect((await stock(p)).available).toBe(1); // Bazon ещё держит
+    await work();
+    await pass();
+    expect((await dealsOf(r)).map((s) => s.state)).toEqual(["canceled"]);
+    expect(await stock(p)).toMatchObject({ onHand: 2, available: 2 });
+    await reopenRepair(r);
+    await work();
+    await pass();
+    expect((await dealsOf(r)).map((s) => s.state)).toEqual(["canceled", "reserve"]);
+    expect(await stock(p)).toMatchObject({ onHand: 2, available: 1 });
+  }, 30_000);
+
+  it("наряд отменили и сразу вернули: прежняя сделка остаётся, второй нет", async () => {
+    const p = await product(2);
+    const r = await repair([[p, 1]]);
+    await work();
+    await cancelRepair(r);
+    await reopenRepair(r);
+    fake.posts = [];
+    await work();
+    expect(fake.posts).toEqual([]);
+    await pass();
+    expect(await rowsOf(r)).toMatchObject([{ status: "OPEN", cancelRequested: false }]);
+    expect(await stock(p)).toMatchObject({ onHand: 2, available: 1 });
+  }, 30_000);
+
+  it("наряд вернули, пока Bazon отменял сделку: деталь не теряется, для неё новая сделка", async () => {
+    const p = await product(2);
+    const r = await repair([[p, 1]]);
+    await work();
+    await cancelRepair(r);
+    fake.after.set("/saleCancel", () => reopenRepair(r));
+    await work();
+    await work();
+    expect((await dealsOf(r)).map((s) => s.state)).toEqual(["canceled", "reserve"]);
+    await pass();
+    expect(await stock(p)).toMatchObject({ onHand: 2, available: 1 });
+  }, 30_000);
+
+  it("по сделке CRM идёт второй наряд: отмена первого детали не освобождает", async () => {
+    const p = await product(2);
+    const r = await repair([[p, 1]]);
+    await db.repairOrder.create({ data: { dealId: r.dealId, dateTime: new Date() } });
+    await work();
+    await cancelRepair(r);
+    await work();
+    expect((await dealsOf(r))[0].state).toBe("reserve");
+  }, 30_000);
+
+  it("наряд: сделку отменили в Bazon — деталь держит сайт и говорит об этом", async () => {
+    const p = await product(2);
+    const r = await repair([[p, 1]]);
+    await work();
+    fake.unreserve((await dealsOf(r))[0], "canceled");
+    await work();
+    await pass();
+    expect((await rowsOf(r))[0]).toMatchObject({ status: "CANCELED", message: expect.stringContaining("ещё нужны") });
+    expect(await stock(p)).toMatchObject({ onHand: 2, available: 1 });
+    await closeRepair(r);
+    expect(await pendingOf(p)).toMatchObject([{ sale: null }]);
+    fake.products.get(p)!.amount -= 1;
+    await pass();
+    expect(await pendingOf(p)).toEqual([]);
+  }, 30_000);
+
+  it("закрытый наряд удалили вместе со сделкой CRM: выдача в Bazon закрывает бронь", async () => {
+    const p = await product(2);
+    const r = await repair([[p, 1]]);
+    await work();
+    await closeRepair(r);
+    await tx(async (t) => {
+      await holds.releaseDeals(t, [r.dealId]);
+      await t.deal.delete({ where: { id: r.dealId } });
+    });
+    await work();
+    expect((await rowsOf(r))[0]).toMatchObject({ status: "OPEN", cancelRequested: false });
+    fake.issue((await dealsOf(r))[0]);
+    await work();
+    await pass();
+    expect(await pendingOf(p)).toEqual([]);
+    expect(await stock(p)).toMatchObject({ onHand: 1, available: 1 });
+  }, 30_000);
+
+  it("детали заказа с сайта, повторённые в смете, во вторую сделку не попадают", async () => {
+    const p = await product(5);
+    const id = await order([[p, 1]]);
+    const { dealId } = await db.partShipment.findUnique({ where: { id } });
+    const est = await db.estimate.create({
+      data: { dealId, stage: "APPROVED", estimateLines: { create: [{ type: "PART", description: "x", qty: 1, partId: await partId(p) }] } },
+    });
+    await tx((t) => holds.holdEstimateParts(t, est.id));
+    expect(await tx((t) => queue.queueEstimateSale(t, est.id))).toBe(false);
+  }, 30_000);
+
+  it("повторное согласование той же сметы вторую сделку не заводит", async () => {
+    const p = await product(5);
+    const r = await repair([[p, 1]]);
+    await tx((t) => queue.queueEstimateSale(t, r.estId));
+    await work();
+    await tx((t) => queue.queueEstimateSale(t, r.estId));
+    await work();
+    expect(await dealsOf(r)).toHaveLength(1);
+  }, 30_000);
+
+  it("наряды закрывают и отменяют, пока воркер работает: без взаимной блокировки", async () => {
+    const [a, b] = [await product(9), await product(9)];
+    const list = [];
+    for (let i = 0; i < 3; i++) list.push(await repair([[a, 1], [b, 1]]));
+    await work();
+    for (const r of list) fake.issue((await dealsOf(r))[0]);
+    await Promise.all([work(), ...list.map((r) => closeRepair(r))]);
+    await work();
+    await pass();
+    for (const p of [a, b]) {
+      expect(await stock(p)).toMatchObject({ onHand: 6, available: 6 });
+      expect(await pendingOf(p)).toEqual([]);
+    }
+    const more = [];
+    for (let i = 0; i < 3; i++) more.push(await repair([[b, 1], [a, 1]]));
+    await Promise.all([work(), ...more.map((r) => cancelRepair(r))]);
+    await work();
+    await pass();
+    for (const p of [a, b]) expect(await stock(p)).toMatchObject({ onHand: 6, available: 6 });
+  }, 30_000);
+
+  it("из сделки выдали меньше, чем в смете: остаток ждёт отдельно, количество не раздувается", async () => {
+    const p = await product(9);
+    const r = await repair([[p, 3]]);
+    await work();
+    const s = (await dealsOf(r))[0];
+    s.items[0].amount = 2;
+    fake.products.get(p)!.reserved -= 1;
+    fake.issue(s);
+    await work();
+    await pass();
+    expect(await stock(p)).toMatchObject({ onHand: 7, available: 6 });
+    expect(await closeRepair(r)).toMatchObject([{ qty: 1 }]);
+    expect(await stock(p)).toMatchObject({ onHand: 7, available: 6 });
+  }, 30_000);
+
+  it("наряд закрыли, пока сделка ещё создаётся: просим не списывать руками; сделка остановилась — просим списать", async () => {
+    const p = await product(3);
+    const r = await repair([[p, 1]]);
+    expect(await closeRepair(r)).toMatchObject([{ saleId: expect.any(String) }]);
+    expect(await pendingOf(p)).toMatchObject([{ sale: "" }]);
+    fake.faults.set("/saleCreate", { status: 409, message: "Включён ручной учёт остатков" });
+    await work();
+    expect(await pendingOf(p)).toMatchObject([{ sale: null }]);
+  }, 30_000);
+
+  it("наряд закрыли, когда резерв уже уменьшил остаток, а сайт о нём не знает: деталь не освобождается", async () => {
+    const p = await product(1);
+    const r = await repair([[p, 1]]);
+    fake.faults.set("/saleReserve", "lost");
+    await work(false);
+    await db.part.update({ where: { id: await partId(p) }, data: { onHand: 0 } });
+    await closeRepair(r);
+    clockOffset += 5 * 60_000;
+    await work();
+    expect((await dealsOf(r))[0].state).toBe("reserve");
+    await pass();
+    expect(await stock(p)).toMatchObject({ onHand: 1, available: 0 });
+    fake.issue((await dealsOf(r))[0]);
+    await work();
+    await pass();
+    expect(await stock(p)).toMatchObject({ onHand: 0, available: 0 });
+  }, 30_000);
+
+  it("детали не было в Bazon, а наряд закрыли: менеджер узнаёт, что приход надо сразу списать", async () => {
+    const p = await product(0);
+    const r = await repair([[p, 1]]);
+    await work();
+    expect(await closeRepair(r)).toMatchObject([{ saleId: null, missing: true }]);
+  }, 30_000);
+
+  it("нет права на свою цену: сделка создаётся по цене Bazon, наша цена — в комментарии", async () => {
+    const p = await product(3);
+    const r = await repair([[p, 1, 700]]);
+    fake.faults.set("/saleCreate", { status: 403, message: "нужно право на скидку" });
+    await work();
+    const deals = await dealsOf(r);
+    expect(deals).toHaveLength(1);
+    expect(deals[0]).toMatchObject({ state: "reserve", comment: expect.stringMatching(/700\s₽/) });
+    expect(deals[0].items[0]).not.toHaveProperty("cost");
+  }, 30_000);
+
+  it("списание подтвердили руками, пока сделка создавалась: лишняя сделка отменяется сама", async () => {
+    const p = await product(3);
+    const r = await repair([[p, 1]]);
+    await closeRepair(r);
+    const [pending] = await pendingOf(p);
+    fake.after.set("/saleReserve", async () => {
+      await tx((t) => holds.confirmWriteOff(t, pending.id));
+    });
+    await work();
+    await work();
+    expect((await dealsOf(r)).map((s) => s.state)).toEqual(["canceled"]);
+  }, 30_000);
+
+  it("заказ, созданный из сметы, отменили: детали сметы свободны, сделка отменена", async () => {
+    const p = await product(3);
+    const r = await repair([[p, 1]]);
+    await db.repairOrder.delete({ where: { id: r.roId } });
+    const o = await db.partShipment.create({
+      data: { userId, dealId: r.dealId, total: 0, contactName: "к", contactPhone: "+79110000001", contactEmail: "b@test.local" },
+    });
+    await work();
+    await setStatus(o.id, "CANCELLED");
+    await work();
+    await pass();
+    expect((await dealsOf(r))[0].state).toBe("canceled");
+    expect(await stock(p)).toMatchObject({ onHand: 3, available: 3 });
+  }, 30_000);
+
+  it("в заказе есть товар не из Bazon: сделка не считается неполной", async () => {
+    const p = await product(3);
+    const own = (await db.part.create({ data: { slug: "own-2", article: "OWN2", sku: "OWN2", name: "Своя", price: 1, onHand: 5 } })).id;
+    const id = await order([[p, 1]]);
+    await db.partHold.create({ data: { sourceType: "ORDER", sourceId: id, partId: own, qty: 1, saleId: (await row(id)).id } });
+    await work();
+    await work();
+    expect(await row(id)).toMatchObject({ status: "OPEN", message: null });
+  }, 30_000);
+
+  it("смету сняли, когда часть деталей уже отдана: сделка остаётся, чтобы её выдать", async () => {
+    const [a, b] = [await product(3), await product(3)];
+    const r = await repair([[a, 1], [b, 1]]);
+    await work();
+    await db.partHold.updateMany({ where: { partId: await partId(a) }, data: { status: "AWAITING_WRITE_OFF", issuedAt: new Date() } });
+    await tx((t) => holds.releaseEstimateParts(t, r.estId));
+    await work();
+    expect((await dealsOf(r))[0].state).toBe("reserve");
+    expect(await pendingOf(a)).toHaveLength(1);
   }, 30_000);
 
   it("пробная сделка: создаёт, резервирует и отменяет; при отказе в резерве за собой убирает", async () => {

@@ -26,10 +26,15 @@ const STATE: Record<string, string> = {
   canceled: "отменена",
 };
 
-/** Что со сделкой Bazon по этому заказу. */
+export const BAZON_SALE_SELECT = {
+  id: true, sourceId: true, status: true, cancelRequested: true, externalId: true, externalNumber: true,
+  externalState: true, sum: true, paid: true, message: true,
+} as const;
+
+/** Что со сделкой Bazon по этому документу. */
 export function BazonSaleLine({ sale }: { sale: BazonSaleView }): React.ReactElement | null {
   // Отправлять было нечего — говорить не о чем.
-  if (sale.status === "DONE" && !sale.externalId) return null;
+  if ((sale.status === "DONE" || sale.status === "CANCELED") && !sale.externalId) return null;
   const number = sale.externalNumber ?? sale.externalId;
   const closed = sale.status === "DONE" || sale.status === "CANCELED";
   const state = sale.cancelRequested && !closed
@@ -37,10 +42,10 @@ export function BazonSaleLine({ sale }: { sale: BazonSaleView }): React.ReactEle
     : sale.externalState
       ? (STATE[sale.externalState] ?? sale.externalState)
       : sale.status === "QUEUED"
-        ? "отправляем"
-        : sale.status === "CANCELED"
-          ? "не создавалась"
-          : "не создана";
+        ? sale.message
+          ? "ждёт"
+          : "отправляем"
+        : "не создана";
   return (
     <div className="mt-4 pt-4 border-t border-[var(--border)] text-sm space-y-2">
       <div className="flex flex-wrap items-center gap-2">

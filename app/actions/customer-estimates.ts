@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { tenantDb } from "@/lib/tenant/scoped-db";
 import { getSession } from "@/lib/auth";
-import { releaseEstimateParts } from "@/lib/stock/holds";
+import { lockStockOwner, releaseEstimateParts } from "@/lib/stock/holds";
+import { queueEstimateSale } from "@/lib/integrations/bazon/sale-queue";
 import { dispatchFulfillment } from "@/lib/crm/public";
 import { tokensMatch } from "@/lib/tokens";
 import {
@@ -82,6 +83,7 @@ export async function customerApproveEstimate(
 
   const now = new Date();
   const raced = await db.$transaction(async (tx) => {
+    await lockStockOwner(tx);
     // Serialize approvals on this deal so the fulfillment-existence read is fresh.
     await tx.$queryRaw`SELECT id FROM "Deal" WHERE id = ${est.deal.id} FOR UPDATE`;
     const won = await tx.estimate.updateMany({
@@ -123,6 +125,8 @@ export async function customerApproveEstimate(
       hasRepairOrder: (fresh?.repairOrders.length ?? 0) > 0,
       hasPartShipment: (fresh?.partShipments.length ?? 0) > 0,
     });
+    // Детали сметы становятся сделкой в Bazon, если отправка включена.
+    await queueEstimateSale(tx, estimateId);
     await publishEstimateCustomerApproved(
       tx as unknown as StaffNotificationPublishTx,
       {
