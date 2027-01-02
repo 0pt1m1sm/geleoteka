@@ -42,7 +42,7 @@
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^1.8.0",
     "mailparser": "^3.9.14",
-    "next": "16.2.11",
+    "next": "16.5.3",
     "nodemailer": "^9.0.3",
     "pg": "^8.23.1",
     "pg-copy-streams": "^7.0.0",
@@ -51,7 +51,7 @@
     "react-dom": "19.2.4",
     "react-markdown": "^10.1.0",
     "server-only": "^0.0.1",
-    "sharp": "^0.35.3"
+    "sharp": "^0.35.6"
   },
   "prisma": {
     "seed": "npx tsx prisma/seed.ts"

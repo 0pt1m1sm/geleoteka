@@ -12,12 +12,6 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "**.baz-on.ru" },
     ],
   },
-  experimental: {
-    // View Transitions API — Next 16 wires <ViewTransition> + browser API for
-    // page-to-page cross-fade and shared element morphs.
-    // Field name verified in next/dist/server/config-shared.d.ts:687.
-    viewTransition: true,
-  },
   /**
    * Постоянные переезды статей.
    *
