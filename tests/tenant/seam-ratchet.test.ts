@@ -27,7 +27,7 @@ const ALLOWED_DIRECT: Readonly<Record<string, string>> = {
   // арендатор. Суженный клиент здесь искал бы в арендаторе, которого ещё нет.
   "app/actions/login.ts": "вход — пользователь ищется до известного арендатора",
   "app/actions/register.ts": "регистрация — то же самое",
-  "app/actions/request-password-reset.ts": "восстановление пароля — вход по почте",
+  "lib/password-reset/send.ts": "восстановление пароля — учётка ищется по почте до входа",
   "app/actions/confirm-reset-password.ts": "восстановление пароля — подтверждение",
   "lib/oauth-login.ts": "вход через провайдера — тот же случай",
 

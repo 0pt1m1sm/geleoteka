@@ -92,7 +92,7 @@ export async function resolveOAuthLogin(
         email: profile.email,
         phone,
         name: profile.name,
-        passwordHash: null, // вход по паролю появится после «восстановления» по SMS
+        passwordHash: null, // вход по паролю появится после «восстановления» по email
         isTempPassword: false,
         referralSource: "WALK_IN",
         customerProfile: { create: {} },

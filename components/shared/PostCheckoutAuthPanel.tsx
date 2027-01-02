@@ -92,7 +92,7 @@ export function PostCheckoutAuthPanel({
 
       <p className="text-xs text-[var(--foreground-muted)]">
         <a href="/reset-password" className="underline hover:text-[var(--foreground)]">
-          Не помню пароль — восстановить по SMS
+          Не помню пароль — восстановить по email
         </a>
       </p>
     </div>
