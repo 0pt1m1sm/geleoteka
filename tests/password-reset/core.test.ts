@@ -203,7 +203,9 @@ async function confirm(
   });
 }
 
-describe("password reset codes", () => {
+// Настоящий bcrypt cost 12, до семи хешей на тест: под общей нагрузкой это
+// дольше стандартных пяти секунд.
+describe("password reset codes", { timeout: 30_000 }, () => {
   it("changes the password and consumes a valid code", async () => {
     const fake = new FakePasswordResetDb();
     const code = await issue(fake);
