@@ -40,15 +40,22 @@ export function DealKanban({ deals }: { deals: KanbanDeal[] }): React.ReactEleme
     // Optimistic move.
     setItems((prev) => prev.map((d) => (d.id === dealId ? { ...d, stage: toStage } : d)));
     startTransition(async () => {
-      const res = await setDealStage(dealId, toStage);
-      if (res.error) {
-        // Revert on a rejected transition (FORWARD_FROM policy / permissions).
+      try {
+        const res = await setDealStage(dealId, toStage);
+        if (res.error) {
+          // Revert on a rejected transition (FORWARD_FROM policy / permissions).
+          setItems((prev) => prev.map((d) => (d.id === dealId ? { ...d, stage: prevStage } : d)));
+          toast.error(res.error);
+          return;
+        }
+        toast.success("Стадия обновлена");
+        router.refresh();
+      } catch {
+        // Revert on a network/unexpected error so the card doesn't stay stuck
+        // on a stage the server never actually applied.
         setItems((prev) => prev.map((d) => (d.id === dealId ? { ...d, stage: prevStage } : d)));
-        toast.error(res.error);
-        return;
+        toast.error("Сеть недоступна");
       }
-      toast.success("Стадия обновлена");
-      router.refresh();
     });
   }
 

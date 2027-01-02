@@ -157,19 +157,49 @@ export async function findOrCreateGuestCustomer(input: {
       matchedBy: "created",
     };
   } catch (err) {
-    if (err instanceof Error && err.message.includes("Unique constraint")) {
-      const refetch = (await db.user.findUnique({
-        where: { email },
-        select: { id: true, isTempPassword: true },
-      })) as { id: string; isTempPassword: boolean } | null;
-      if (refetch) {
-        return {
-          ok: true,
-          userId: refetch.id,
-          isReturning: true,
-          hasRealPassword: !refetch.isTempPassword,
-          matchedBy: "email",
-        };
+    const isUniqueViolation =
+      err instanceof Error &&
+      (err.message.includes("Unique constraint") ||
+        (err as { code?: string }).code === "P2002");
+    if (isUniqueViolation) {
+      // `User.phone` is unique too, so a concurrent insert can also lose the
+      // race on phone (two guest checkouts with the same phone, different
+      // emails). Use the violated column (Prisma's meta.target) to re-check
+      // the right one instead of always refetching by email.
+      const target = (err as { meta?: { target?: string[] | string } }).meta?.target;
+      const targets = Array.isArray(target) ? target : typeof target === "string" ? [target] : [];
+
+      if (targets.includes("phone") && !targets.includes("email")) {
+        const refetch = (await db.user.findUnique({
+          where: { phone },
+          select: { id: true, email: true, isTempPassword: true },
+        })) as { id: string; email: string; isTempPassword: boolean } | null;
+        if (refetch) {
+          if (refetch.email !== email) {
+            return { ok: false, kind: "phone_collision", error: PHONE_COLLISION_ERROR };
+          }
+          return {
+            ok: true,
+            userId: refetch.id,
+            isReturning: true,
+            hasRealPassword: !refetch.isTempPassword,
+            matchedBy: "phone",
+          };
+        }
+      } else {
+        const refetch = (await db.user.findUnique({
+          where: { email },
+          select: { id: true, isTempPassword: true },
+        })) as { id: string; isTempPassword: boolean } | null;
+        if (refetch) {
+          return {
+            ok: true,
+            userId: refetch.id,
+            isReturning: true,
+            hasRealPassword: !refetch.isTempPassword,
+            matchedBy: "email",
+          };
+        }
       }
     }
     throw err;
